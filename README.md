@@ -24,3 +24,6 @@ Create an account at https://www.themoviedb.org and obtain an API key or API Rea
 
 ## Automatic TV catalogue updates
 Saved TVmaze-linked shows are checked when the app opens, after cloud data arrives, on reconnect, and periodically while visible. Successful checks are cached per device for one hour, with paced requests and automatic retries. Existing viewing timestamps are preserved by episode ID, including watched episodes removed from the source. The library distinguishes ongoing caught-up shows from ended completed series, highlights available new releases, and displays known upcoming premieres and episode dates. Manually entered shows still require manual season edits. Catalogue updates depend on TVmaze's data and the app being open online.
+
+## Notepad
+The Notepad tab supports multiple plain-text notes, optional titles, editing, search, deletion and explicit saving with confirmation. Notes sync via the existing shared public collection and are included in JSON backups; they are excluded from movie and TV statistics and catalogue search. Notes are public, not suitable for confidential data. Closing an editor without saving discards unsaved edits. If an open note was edited on another device, the editor offers to save a separate copy rather than silently overwriting it.
