@@ -5,6 +5,9 @@
 const $=id=>document.getElementById(id), KEY='watch-history-v1', CONFIG='watch-history-config-v1';
 let db={items:{},deleted:{}},config={},view='library',filter='all',query='',sort='recent',activeId=null,searchSeq=0,cloud=null,unsub=null,user=null,syncError='',installPrompt=null,toastTimer;
 try{db=JSON.parse(localStorage.getItem(KEY)||'null')||db;config=JSON.parse(localStorage.getItem(CONFIG)||'{}')}catch(e){} db.items||={};db.deleted||={};
+// Public Firebase web application configuration; access is enforced by Firebase Auth and Firestore rules.
+config.firebase={"apiKey":"AIzaSyAElKsas-xDbhIys7fqWr6K8XivQ63km8Y","authDomain":"watch-history-31e22.firebaseapp.com","projectId":"watch-history-31e22","storageBucket":"watch-history-31e22.firebasestorage.app","messagingSenderId":"832131698577","appId":"1:832131698577:web:83e3fc7e0197bac8169430"};
+
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const safeUrl=v=>{try{let u=new URL(v);return u.protocol==='https:'?u.href:''}catch{return ''}};
 const now=()=>new Date().toISOString(),uid=()=>globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2), norm=v=>String(v||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
 const localDT=(v=new Date())=>{let d=new Date(v);return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16)};const dateText=v=>v?new Date(v).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'Date unknown';
