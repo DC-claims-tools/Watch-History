@@ -4,5 +4,20 @@ service cloud.firestore {
     match /users/{userId}/titles/{titleId} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
+    match /publicWatchHistory/{titleId} {
+      allow read: if true;
+      allow create, update: if titleId.size() <= 200
+        && request.resource.data.keys().hasAll(['item', 'deletedAt'])
+        && request.resource.data.keys().hasOnly(['item', 'deletedAt'])
+        && ((request.resource.data.item is map
+          && request.resource.data.item.id == titleId
+          && request.resource.data.item.title is string
+          && request.resource.data.item.title.size() <= 500
+          && request.resource.data.deletedAt == null)
+          || (request.resource.data.item == null
+          && request.resource.data.deletedAt is string
+          && request.resource.data.deletedAt.size() <= 40));
+      allow delete: if false;
+    }
   }
 }
