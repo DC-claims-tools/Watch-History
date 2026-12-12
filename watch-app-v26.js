@@ -113,16 +113,139 @@ function seasonEditor(id){let t=copyTitle(id);activeId=null;modal('Add or edit a
 function saveDetails(id){let t=copyTitle(id),r=$('drating').value;if(r!==''&&(!Number.isFinite(+r)||+r<0||+r>10)){notify('Rating must be between 0 and 10');return}t.rating=r===''?'':+r;t.status=$('dstatus').value;t.notes=$('dnotes').value;t.aliases=$('dalias').value.split(',').map(x=>x.trim()).filter(Boolean);save(t,{close:true,message:'Details'})}
 async function refreshTitle(id,b){b.disabled=true;const ok=await updateCatalogue(id,true);if(ok){closeModal();view='library';query='';render();notify('Episode catalogue refreshed')}else{b.disabled=false;notify('Refresh unavailable. Existing viewing records are safe.')}}
 function renderHistory(){let h=all().flatMap(t=>t.type==='movie'?(t.movieWatched?[{t,e:null,at:t.movieWatched.at}]:[]):episodes(t).filter(e=>e.watched).map(e=>({t,e,at:e.watched.at})));h.sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')));$('main').innerHTML=renderPageHeader('Viewing activity','History','Your watched episodes and movies, most recent first.')+(h.length?`<div class="panel">${h.map(({t,e,at})=>`<div class="historyline"><div><strong>${esc(t.title)}</strong><div class="meta">${e?`S${e.season} E${e.number} · ${esc(e.title)}`:'Movie'} · ${esc(dateText(at))}</div></div><button class="ghost" onclick="openDetail('${esc(t.id)}')">Open</button></div>`).join('')}</div>`:'<div class="empty"><h3>No viewing records yet</h3><p>Mark an episode or movie watched to see it here.</p></div>')}
-let noteQuery='';
-function renderNotepad(){$('main').innerHTML=renderPageHeader('Your space','Notepad','A place for your thoughts, lists and anything you want to remember.',`<button class="primary" onclick="editNote()">+ New note</button>`)+`<div id="notepadSync">${syncPanel()}</div><div class="toolbar"><input id="noteSearch" type="search" placeholder="Search notes…" aria-label="Search notes" value="${esc(noteQuery)}" oninput="noteQuery=this.value;renderNoteList()"></div><div id="noteList"></div><p class="notice">Notes are shared publicly, just like your viewing library. Do not enter passwords or sensitive information.</p>`;renderNoteList()}
-function renderNoteList(){const root=$('noteList');if(!root)return;const q=noteQuery.toLowerCase().trim(),notes=allNotes().filter(t=>!q||(t.title+' '+t.text).toLowerCase().includes(q)).sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||'')));root.innerHTML=notes.length?`<div class="note-grid">${notes.map(t=>`<button class="note-card" onclick="editNote('${esc(t.id)}')"><strong>${esc(t.title||'Untitled note')}</strong><div class="note-preview">${esc(t.text||'Empty note')}</div><div class="meta">Edited ${esc(dateText(t.updatedAt))}</div></button>`).join('')}</div>`:`<div class="empty"><h3>${q?'No matching notes':'Your notepad is ready'}</h3><p>${q?'Try a different search.':'Write your first note and keep it for later.'}</p>${q?'':'<button class="primary" onclick="editNote()">Create a note</button>'}</div>`}
-function editNote(id){const existing=id?db.items[id]:null;if(id&&existing?.type!=='note'){notify('Note no longer exists');return}activeId=null;const noteId=id||'note-'+uid(),base=existing?.updatedAt||'';modal(existing?'Edit note':'New note',`<form id="noteForm"><div class="field"><label for="noteTitle">Title (optional)</label><input id="noteTitle" maxlength="200" placeholder="Untitled note" value="${esc(existing?.title||'')}"></div><div class="field"><label for="noteText">Your note</label><textarea id="noteText" class="note-editor" maxlength="100000" rows="15" placeholder="Start writing here…">${esc(existing?.text||'')}</textarea><div class="meta" id="noteCount"></div></div><div class="row"><button class="primary" type="submit">Save note</button>${existing?`<button type="button" class="danger ghost" onclick="deleteNote('${esc(noteId)}')">Delete note</button>`:''}<button type="button" class="ghost" onclick="closeModal()">Cancel</button></div></form>`);const count=()=>{$('noteCount').textContent=$('noteText').value.length.toLocaleString()+' characters'};$('noteText').addEventListener('input',count);count();$('noteForm').onsubmit=e=>{e.preventDefault();saveNote(noteId,base)}}
-function saveNote(id,base){const title=$('noteTitle').value.trim()||'Untitled note',text=$('noteText').value,previous=db.items[id],deleted=db.deleted[id];if(!text.trim()&&title==='Untitled note'){notify('Write something before saving');return false}if(title.length>200||text.length>100000){notify('Note is too long');return false}if((previous?.updatedAt||'')!==base||deleted&&(!base||deleted>base)){if(!confirm('This note changed on another device. Save your edited version as a new note instead?'))return false;id='note-'+uid();return persistNote(id,title,text,null,null)}return persistNote(id,title,text,previous,deleted)}
-function persistNote(id,title,text,previous,deleted){const t={id,type:'note',title,text,addedAt:previous?.addedAt||now(),updatedAt:now()};db.items[id]=t;delete db.deleted[id];if(!store()){if(previous)db.items[id]=previous;else delete db.items[id];if(deleted)db.deleted[id]=deleted;return false}closeModal();view='notepad';noteQuery='';saveReceipt={id,at:t.updatedAt,message:'Note'};pushRecord(id);render();notify('Note saved on this device');return true}
+let noteQuery='',noteCategoryFilter='all',noteSort='recent';
+function installNoteStyles(){
+  if($('notepadCategoryStyles'))return;
+  const style=document.createElement('style');
+  style.id='notepadCategoryStyles';
+  style.textContent=`
+  .np-workspace{display:grid;grid-template-columns:minmax(190px,235px) minmax(0,1fr);gap:20px;align-items:start;margin-top:12px}
+  .np-sidebar{border:1px solid var(--line);background:var(--panel);border-radius:14px;padding:12px;min-width:0}
+  .np-sidebar-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 3px 10px}
+  .np-sidebar-head strong{font-size:13px;letter-spacing:.2px}
+  .np-sidebar-head button{font-size:12px;padding:6px 9px}
+  .np-categories{display:grid;gap:5px;max-height:65dvh;overflow:auto}
+  .np-cat{display:flex;align-items:center;gap:9px;min-height:42px;width:100%;text-align:left;border-color:transparent;background:transparent;padding:8px 10px;font-size:13px;color:var(--muted)}
+  .np-cat.active{background:#27382f;color:var(--accent);border-color:#3d594b}
+  .np-cat-name{flex:1;overflow-wrap:anywhere;min-width:0}
+  .np-count{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;flex:none}
+  .np-main{min-width:0}
+  .np-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 4px}
+  .np-head h2{overflow-wrap:anywhere;font-size:21px}
+  .np-head .meta{font-weight:400;margin-top:3px}
+  .np-main .toolbar{margin:12px 0}
+  .np-main .note-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr));gap:11px;margin-top:12px}
+  .np-main .note-card{min-height:158px;padding:15px;gap:9px}
+  .np-card-category{display:inline-block;align-self:flex-start;max-width:100%;overflow-wrap:anywhere;color:var(--accent);font-size:11px;font-weight:650;background:#27382f;border-radius:6px;padding:3px 8px}
+  .np-card-category.uncategorized{color:var(--muted);background:var(--panel2)}
+  .np-main .empty{margin-top:12px;padding:32px 16px}
+  .np-manage-list{display:grid;gap:8px;margin-top:14px}
+  .np-manage-row{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:10px;padding:10px;flex-wrap:wrap}
+  .np-manage-row .grow{min-width:80px;overflow-wrap:anywhere}
+  .np-manage-row button{font-size:12px;padding:7px 9px}
+  .np-note-form .note-editor{min-height:300px}
+  .np-editor-actions{position:sticky;bottom:0;z-index:1;background:var(--panel);border-top:1px solid var(--line);padding:12px 0 2px}
+  @media(max-width:720px){
+    .np-workspace{display:block;margin-top:7px}
+    .np-sidebar{padding:9px;margin-bottom:16px}
+    .np-sidebar-head{padding:0 2px 7px}
+    .np-categories{display:flex;overflow-x:auto;max-height:none;gap:6px;padding-bottom:3px}
+    .np-cat{width:auto;flex:0 0 auto;max-width:215px;min-height:40px;padding:7px 10px;border-color:var(--line)}
+    .np-cat-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .np-main .note-grid{grid-template-columns:1fr;gap:9px}
+    .np-main .note-card{min-height:130px}
+    .np-main .toolbar select{max-width:100%;width:100%}
+    .np-note-form .note-editor{min-height:220px}
+    .np-editor-actions button{padding:9px 11px}
+  }`;
+  document.head.appendChild(style);
+}
+function allNoteCategories(){
+  return Object.values(db.items).filter(t=>t?.type==='note-category'&&typeof t.title==='string'&&/^note-category-[a-zA-Z0-9_-]+$/.test(t.id)).sort((a,b)=>a.title.localeCompare(b.title,undefined,{sensitivity:'base'})||a.id.localeCompare(b.id));
+}
+function validNoteCategory(id){
+  return typeof id==='string'&&/^note-category-[a-zA-Z0-9_-]+$/.test(id)&&db.items[id]?.type==='note-category';
+}
+function noteCategoryId(t){return validNoteCategory(t?.categoryId)?t.categoryId:''}
+function noteCategoryName(t){const id=noteCategoryId(t);return id?db.items[id].title:'Uncategorized'}
+function selectNoteCategory(id){
+  noteCategoryFilter=id==='all'||id===''||validNoteCategory(id)?id:'all';
+  renderNoteList();
+}
+function renderNotepad(){
+  installNoteStyles();
+  $('main').innerHTML=renderPageHeader('Your space','Notepad','',`<button class="primary" onclick="editNote()">+ New note</button>`)+`<div id="notepadSync">${syncPanel()}</div><div class="np-workspace"><aside class="np-sidebar" aria-label="Note categories"><div class="np-sidebar-head"><strong>Categories</strong><button type="button" onclick="manageNoteCategories()">Manage</button></div><div id="noteCategories" class="np-categories"></div></aside><section class="np-main" aria-label="Notes"><div id="noteHeading" class="np-head"></div><div class="toolbar"><input id="noteSearch" type="search" placeholder="Search notes…" aria-label="Search notes" value="${esc(noteQuery)}" oninput="noteQuery=this.value;renderNoteList()"><select aria-label="Sort notes" onchange="noteSort=this.value;renderNoteList()"><option value="recent" ${noteSort==='recent'?'selected':''}>Recently edited</option><option value="title" ${noteSort==='title'?'selected':''}>Title A–Z</option><option value="created" ${noteSort==='created'?'selected':''}>Recently created</option></select></div><div id="noteList"></div><p class="notice">Notes and categories are shared publicly, just like your viewing library. Do not enter passwords or sensitive information.</p></section></div>`;
+  renderNoteList();
+}
+function renderNoteList(){
+  const root=$('noteList');if(!root)return;
+  const notes=allNotes(),cats=allNoteCategories(),counts=new Map();
+  for(const t of notes){const id=noteCategoryId(t);counts.set(id,(counts.get(id)||0)+1)}
+  if(noteCategoryFilter!=='all'&&noteCategoryFilter!==''&&!validNoteCategory(noteCategoryFilter))noteCategoryFilter='all';
+  const filters=[{id:'all',title:'All notes',count:notes.length},...cats.map(c=>({id:c.id,title:c.title,count:counts.get(c.id)||0})),{id:'',title:'Uncategorized',count:counts.get('')||0}];
+  $('noteCategories').innerHTML=filters.map(c=>`<button type="button" class="np-cat ${noteCategoryFilter===c.id?'active':''}" aria-pressed="${noteCategoryFilter===c.id}" data-category="${esc(c.id)}" onclick="selectNoteCategory(this.dataset.category)"><span aria-hidden="true">${c.id==='all'?'≡':c.id===''?'–':'▱'}</span><span class="np-cat-name">${esc(c.title)}</span><span class="np-count">${c.count}</span></button>`).join('');
+  const current=filters.find(c=>c.id===noteCategoryFilter);
+  const q=noteQuery.toLowerCase().trim();
+  const visible=notes.filter(t=>(noteCategoryFilter==='all'||noteCategoryId(t)===noteCategoryFilter)&&(!q||[t.title,t.text,noteCategoryName(t)].some(v=>String(v||'').toLowerCase().includes(q)))).sort((a,b)=>noteSort==='title'?String(a.title||'').localeCompare(String(b.title||''),undefined,{sensitivity:'base'}):String(b[noteSort==='created'?'addedAt':'updatedAt']||'').localeCompare(String(a[noteSort==='created'?'addedAt':'updatedAt']||'')));
+  $('noteHeading').innerHTML=`<div><h2>${esc(current.title)}</h2><div class="meta">${visible.length}${q?' of '+current.count:''} ${visible.length===1?'note':'notes'}</div></div>${q?'<button class="ghost" type="button" onclick="noteQuery=\'\';$(\'noteSearch\').value=\'\';renderNoteList()">Clear search</button>':''}`;
+  root.innerHTML=visible.length?`<div class="note-grid">${visible.map(t=>`<button class="note-card" type="button" data-note="${esc(t.id)}" onclick="editNote(this.dataset.note)"><span class="np-card-category ${noteCategoryId(t)?'':'uncategorized'}">${esc(noteCategoryName(t))}</span><strong>${esc(t.title||'Untitled note')}</strong><div class="note-preview">${esc(t.text||'Empty note')}</div><div class="meta">Edited ${esc(dateText(t.updatedAt))}</div></button>`).join('')}</div>`:`<div class="empty"><h3>${q?'No matching notes':'No notes here yet'}</h3><p>${q?'Try another search or choose All notes.':'Create a note in this category.'}</p>${q?'':'<button class="primary" type="button" onclick="editNote()">Create a note</button>'}</div>`;
+}
+function manageNoteCategories(){
+  activeId=null;
+  const cats=allNoteCategories();
+  modal('Manage categories',`<form id="categoryForm"><div class="field"><label for="categoryName">New category</label><input id="categoryName" maxlength="80" placeholder="e.g. Personal, Ideas, To-do" required></div><button class="primary" type="submit">Add category</button></form><div class="np-manage-list">${cats.length?cats.map(c=>`<div class="np-manage-row"><div class="grow"><strong>${esc(c.title)}</strong><div class="meta">${allNotes().filter(t=>noteCategoryId(t)===c.id).length} notes</div></div><button type="button" data-category="${esc(c.id)}" onclick="renameNoteCategory(this.dataset.category)">Rename</button><button type="button" class="danger ghost" data-category="${esc(c.id)}" onclick="deleteNoteCategory(this.dataset.category)">Delete</button></div>`).join(''):'<p class="muted">No custom categories yet.</p>'}</div><p class="notice">Deleting a category moves its notes to Uncategorized. No note text is deleted.</p>`);
+  $('categoryForm').onsubmit=e=>{e.preventDefault();saveNoteCategory(null,$('categoryName').value)};
+}
+function renameNoteCategory(id){
+  if(!validNoteCategory(id)){manageNoteCategories();return}
+  const base=db.items[id].updatedAt;
+  modal('Rename category',`<form id="categoryForm"><div class="field"><label for="categoryName">Category name</label><input id="categoryName" maxlength="80" value="${esc(db.items[id].title)}" required></div><div class="row"><button class="primary" type="submit">Save name</button><button type="button" class="ghost" onclick="manageNoteCategories()">Cancel</button></div></form>`);
+  $('categoryForm').onsubmit=e=>{e.preventDefault();if(db.items[id]?.updatedAt!==base){notify('Category changed on another device. Reopen it to try again.');return}saveNoteCategory(id,$('categoryName').value)};
+}
+function saveNoteCategory(id,value){
+  const title=String(value||'').trim();
+  if(!title||title.length>80){notify('Enter a category name, up to 80 characters');return false}
+  const key=title.toLocaleLowerCase();
+  if(['all notes','uncategorized'].includes(key)||allNoteCategories().some(c=>c.id!==id&&c.title.toLocaleLowerCase()===key)){notify('That category name is already in use');return false}
+  if(id&&!validNoteCategory(id)){notify('Category no longer exists');return false}
+  id=id||'note-category-'+uid();
+  const previous=db.items[id],deleted=db.deleted[id];
+  const t={id,type:'note-category',title,addedAt:previous?.addedAt||now(),updatedAt:now()};
+  db.items[id]=t;delete db.deleted[id];
+  if(!store()){if(previous)db.items[id]=previous;else delete db.items[id];if(deleted)db.deleted[id]=deleted;return false}
+  pushRecord(id);renderNoteList();manageNoteCategories();notify('Category saved on this device');return true;
+}
+function deleteNoteCategory(id){
+  if(!validNoteCategory(id)||!confirm('Delete this category? Its notes will remain under Uncategorized.'))return false;
+  const previous=db.items[id],deleted=db.deleted[id];
+  delete db.items[id];db.deleted[id]=now();
+  if(!store()){db.items[id]=previous;if(deleted)db.deleted[id]=deleted;else delete db.deleted[id];return false}
+  if(noteCategoryFilter===id)noteCategoryFilter='';
+  pushRecord(id);renderNoteList();manageNoteCategories();notify('Category deleted. Notes kept.');return true;
+}
+function editNote(id){
+  const existing=id?db.items[id]:null;if(id&&existing?.type!=='note'){notify('Note no longer exists');return}
+  activeId=null;const noteId=id||'note-'+uid(),base=existing?.updatedAt||'',category=existing?noteCategoryId(existing):validNoteCategory(noteCategoryFilter)?noteCategoryFilter:'';
+  const opts=[{id:'',title:'Uncategorized'},...allNoteCategories()].map(c=>`<option value="${esc(c.id)}" ${c.id===category?'selected':''}>${esc(c.title)}</option>`).join('');
+  modal(existing?'Edit note':'New note',`<form id="noteForm" class="np-note-form"><div class="field"><label for="noteTitle">Title (optional)</label><input id="noteTitle" maxlength="200" placeholder="Untitled note" value="${esc(existing?.title||'')}"></div><div class="field"><label for="noteCategory">Category</label><select id="noteCategory">${opts}</select></div><div class="field"><label for="noteText">Your note</label><textarea id="noteText" class="note-editor" maxlength="100000" rows="15" placeholder="Start writing here…">${esc(existing?.text||'')}</textarea><div class="meta" id="noteCount"></div></div><div class="row np-editor-actions"><button class="primary" type="submit">Save note</button>${existing?`<button type="button" class="danger ghost" data-note="${esc(noteId)}" onclick="deleteNote(this.dataset.note)">Delete note</button>`:''}<button type="button" class="ghost" onclick="closeModal()">Cancel</button></div></form>`);
+  const count=()=>{$('noteCount').textContent=$('noteText').value.length.toLocaleString()+' characters'};$('noteText').addEventListener('input',count);count();$('noteForm').onsubmit=e=>{e.preventDefault();saveNote(noteId,base)};
+}
+function saveNote(id,base){
+  const title=$('noteTitle').value.trim()||'Untitled note',text=$('noteText').value,selected=$('noteCategory').value,categoryId=validNoteCategory(selected)?selected:'',previous=db.items[id],deleted=db.deleted[id];
+  if(!text.trim()&&title==='Untitled note'){notify('Write something before saving');return false}
+  if(title.length>200||text.length>100000){notify('Note is too long');return false}
+  if((previous?.updatedAt||'')!==base||deleted&&(!base||deleted>base)){if(!confirm('This note changed on another device. Save your edited version as a new note instead?'))return false;id='note-'+uid();return persistNote(id,title,text,categoryId,null,null)}
+  return persistNote(id,title,text,categoryId,previous,deleted);
+}
+function persistNote(id,title,text,categoryId,previous,deleted){
+  const t={...previous,id,type:'note',title,text,categoryId,addedAt:previous?.addedAt||now(),updatedAt:now()};db.items[id]=t;delete db.deleted[id];
+  if(!store()){if(previous)db.items[id]=previous;else delete db.items[id];if(deleted)db.deleted[id]=deleted;return false}
+  closeModal();view='notepad';noteQuery='';if(noteCategoryFilter!=='all')noteCategoryFilter=noteCategoryId(t);saveReceipt={id,at:t.updatedAt,message:'Note'};pushRecord(id);render();notify('Note saved on this device');return true;
+}
 function deleteNote(id){const previous=db.items[id];if(previous?.type!=='note'||!confirm('Delete this note from all devices?'))return;const deleted=db.deleted[id];delete db.items[id];db.deleted[id]=now();if(!store()){db.items[id]=previous;if(deleted)db.deleted[id]=deleted;else delete db.deleted[id];return}closeModal();pushRecord(id);render();notify('Note deleted')}
 function renderSettings(){$('main').innerHTML=renderPageHeader('Preferences','Settings','Manage your library and backups.')+`<div id="settingsSync">${syncPanel()}</div><div class="panel"><h3>Library access</h3><p class="muted">Your library is public. Anyone with access can view or change its records. Avoid private notes and keep backups.</p></div><div class="panel"><h3>Movie catalogue</h3><p class="muted">Optional TMDB API key or read access token. Stored locally, not uploaded to the database.</p><div class="field"><label for="tmdbKey">TMDB credential</label><input id="tmdbKey" type="password" value="${esc(config.tmdb||'')}" autocomplete="off"></div><button onclick="config.tmdb=$('tmdbKey').value.trim();if(saveConfig())notify('Catalogue settings saved on this device')">Save key</button><p class="notice">This product uses the TMDB API but is not endorsed or certified by TMDB. TV metadata provided by <a href="https://www.tvmaze.com/" target="_blank" rel="noopener">TVmaze</a> (CC BY-SA).</p></div><div class="panel"><h3>Backup and restore</h3><p class="muted">Download your complete library, including season progress, timestamps and Notepad entries. Import merges records by title ID and latest modification.</p><div class="settingbuttons"><button class="primary" onclick="exportData()">Export JSON</button><button onclick="$('fileInput').click()">Import JSON</button></div></div><div class="panel"><h3>Install on your phone</h3><p class="muted">Open the hosted website in Chrome and use Add to Home screen or Install app.</p><button onclick="installApp()">Install app</button></div>`}
 function saveConfig(){try{localStorage.setItem(CONFIG,JSON.stringify(config));return true}catch(e){notify('Settings could not be saved on this device');return false}}function exportData(){let a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify({version:1,...db},null,2)],{type:'application/json'}));a.href=url;a.download='watch-history-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
-function validRecord(t,id){if(t?.type==='note')return t.id===id&&/^note-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.length<=200&&typeof t.text==='string'&&t.text.length<=100000&&typeof t.updatedAt==='string';return t&&t.id===id&&/^[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&['tv','movie'].includes(t.type)&&t.seasons&&typeof t.seasons==='object'&&Object.values(t.seasons).every(s=>Number.isInteger(s.number)&&Array.isArray(s.episodes)&&s.episodes.every(e=>typeof e.id==='string'&&/^[a-zA-Z0-9_-]+$/.test(e.id)&&Number.isInteger(e.number)&&Number.isInteger(e.season)))}
+function validRecord(t,id){if(t?.type==='note-category')return t.id===id&&/^note-category-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.trim().length>0&&t.title.length<=80&&typeof t.updatedAt==='string';if(t?.type==='note')return t.id===id&&/^note-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.length<=200&&typeof t.text==='string'&&t.text.length<=100000&&typeof t.updatedAt==='string';return t&&t.id===id&&/^[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&['tv','movie'].includes(t.type)&&t.seasons&&typeof t.seasons==='object'&&Object.values(t.seasons).every(s=>Number.isInteger(s.number)&&Array.isArray(s.episodes)&&s.episodes.every(e=>typeof e.id==='string'&&/^[a-zA-Z0-9_-]+$/.test(e.id)&&Number.isInteger(e.number)&&Number.isInteger(e.season)))}
 function mergeRecord(id,t,deleted){let local=db.items[id]?.updatedAt||db.deleted[id]||'',remote=deleted||t?.updatedAt||'';if(remote>local){if(deleted){delete db.items[id];db.deleted[id]=deleted}else if(validRecord(t,id)){db.items[id]=t;delete db.deleted[id]}else return false;return true}return false}
 $('fileInput').onchange=async e=>{try{let f=e.target.files[0];if(!f)return;let obj=JSON.parse(await f.text());if(obj.version!==1||!obj.items||typeof obj.items!=='object')throw Error('Invalid backup');if(!confirm('Merge this backup into your library?'))return;for(let [id,t] of Object.entries(obj.items))if(validRecord(t,id)&&mergeRecord(id,t,null))pushRecord(id);for(let [id,d] of Object.entries(obj.deleted||{}))if(typeof d==='string'&&/^[a-zA-Z0-9_-]+$/.test(id)&&mergeRecord(id,null,d))pushRecord(id);store();render();notify('Backup merged')}catch(err){notify('Could not import this backup')}finally{e.target.value=''}};
 const SHARED_COLLECTION='publicWatchHistory';
