@@ -296,23 +296,243 @@ function checkReleaseAlerts(){if(document.visibilityState==='hidden'||$('modal')
 const UPGRADE_CSS="\n.up-sync{margin-left:auto;font-size:11px;color:var(--muted);white-space:nowrap}.up-sync[data-state=ok]{color:var(--accent)}.up-sync+.header-action{margin-left:0}.up-library-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}.up-library-controls select{width:auto;max-width:100%}.up-size{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}.up-size input{width:100px;padding:0;accent-color:var(--accent)}.up-title-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px;margin:12px 0}.up-title-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;min-width:0;overflow:hidden;display:flex;flex-direction:column}.up-title-open{display:flex;gap:12px;text-align:left;align-items:flex-start;padding:12px;width:100%;background:transparent;border:0;border-radius:0;flex:1;font-weight:400}.up-title-text{min-width:0;flex:1;overflow-wrap:anywhere}.up-title-open .poster{flex:none;width:78px}.up-card-actions{display:flex;gap:5px;padding:7px 9px;border-top:1px solid var(--line);flex-wrap:wrap}.up-card-actions button{font-size:11px;padding:6px 8px}.up-title-grid.poster{grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--poster-size)),1fr))}.up-title-grid.poster .up-title-open{display:block}.up-title-grid.poster .poster{width:100%;aspect-ratio:2/3;margin-bottom:9px}.up-title-grid.list{grid-template-columns:1fr}.up-title-grid.list .up-title-card{flex-direction:row}.up-title-grid.list .up-title-open .poster{width:44px}.up-title-grid.list .up-card-actions{align-items:center;border-top:0}.up-title-grid.detail{grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr))}.up-title-grid.detail .poster{width:110px}.up-library-section{margin:14px 0}.up-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}.up-tiles .panel{margin:0}.up-calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin:14px 0;text-align:center}.up-day{min-height:70px;display:flex;flex-direction:column;align-items:flex-start;gap:5px;padding:8px;min-width:0;background:var(--panel2)}.up-day .meta{font-size:10px;overflow-wrap:anywhere;text-align:left}.up-day.today{border-color:var(--accent);color:var(--accent)}.up-day.blank{background:transparent;border:0}.up-checks{display:flex;flex-wrap:wrap;gap:12px;margin:14px 0}.up-checks label,.up-checkline{display:flex;align-items:center;gap:8px}.up-checks input,.up-checkline input{width:19px;height:19px;flex:none;accent-color:var(--accent)}.up-statbar{display:grid;grid-template-columns:minmax(65px,1fr) minmax(50px,2fr) auto;gap:9px;align-items:center;font-size:12px;margin:12px 0}.up-statbar span{overflow-wrap:anywhere}.up-cast{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:9px;margin:12px 0}.up-cast>div{padding:9px;background:var(--panel2);border-radius:8px}.up-note{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--panel);display:flex;flex-direction:column;min-width:0}.up-note .note-card{border:0;background:transparent;border-radius:0;width:100%;flex:1}.up-note.green{background:#20392f}.up-note.blue{background:#1e304d}.up-note.purple{background:#362945}.up-note.amber{background:#3c3320}.up-note.rose{background:#412a35}.up-format{gap:5px}.up-format button{padding:6px 9px;font-size:12px}.up-rich-preview{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px 0;min-height:30px}.up-rich-preview mark{background:#e5ce70;color:#161616}.up-rich-preview .up-checkline{margin:5px 0}.up-full-note{width:calc(100% - 12px);max-height:96dvh;height:96dvh}.up-full-note .note-editor{min-height:50dvh}.up-stats{margin-bottom:8px}[hidden]{display:none!important}\n@media(max-width:720px){.up-sync{font-size:10px}.up-title-grid,.up-title-grid.detail{grid-template-columns:1fr}.up-title-grid.poster{grid-template-columns:repeat(2,minmax(0,1fr))}.up-title-grid.list .up-title-card{flex-direction:column}.up-title-grid.list .up-card-actions{border-top:1px solid var(--line)}.up-day{padding:5px;min-height:54px}.up-day .meta{font-size:9px}.up-library-controls select{max-width:100%;flex:1}.up-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.up-size input{width:75px}.up-size{font-size:11px}.up-card-actions button{padding:7px 8px}}\n";
 
 /* Personal workspace upgrade. Existing record IDs, storage keys and sync protocol are retained. */
+const APPEARANCE_CSS="\n/* Appearance studio: semantic colours, independent visual styles and density. */\n:root{--accent-ink:#14251c;--accent-soft:#27382f;--input-bg:#111620;--danger:#ffb2b2;--workspace-gap:12px;--workspace-pad:16px}\nbody{background:var(--bg);color:var(--text)}\nbutton,input,select,textarea{color:var(--text);border-color:var(--line)}\ninput,select,textarea{background:var(--input-bg)}\nbutton.primary,.tabs button.active{background:var(--accent);color:var(--accent-ink);border-color:transparent}\nbutton.danger,.error{color:var(--danger)}\n.nav button.active,.np-cat.active,.bottom button.active,.watching-shortcut.has-releases,.release-stat.has-releases,.tag:not(.neutral),.np-card-category{background:var(--accent-soft);color:var(--accent);border-color:var(--line)}\n.tag.neutral,.np-card-category.uncategorized,.poster{background:var(--panel2);color:var(--muted)}\n.bar{background:var(--line)}.bar i{background:var(--accent2)}\n.filter-options button.active .filter-desc{color:var(--accent-ink)}\n.season,.progress-row{background:var(--input-bg)}.episode{border-color:var(--line)}\n.toast{background:var(--accent);color:var(--accent-ink)}\n.menu-strip,.appbar{background:var(--bg)}.bottom{background:var(--panel)}\n.mark{background:var(--accent);color:var(--accent-ink)}\nbutton:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--accent2);outline-offset:2px}\n.panel,.stat,.card,.note-card,.up-note,.up-title-card,.np-sidebar,.empty,.up-day,.filter-panel,.watching-shortcut{border-radius:var(--radius)}\n.up-title-grid,.up-tiles,.note-grid,.grid,.stats{gap:var(--workspace-gap)}\n.panel{padding:var(--workspace-pad)}\n.up-title-open{padding:calc(var(--workspace-pad) * .78)}\n.up-title-card:hover,.up-note:hover{border-color:var(--accent2)}\n.up-title-open .poster{border-radius:calc(var(--radius) * .6)}\n.np-main .note-card{padding:var(--workspace-pad)}\n[data-scheme=\"light\"] .up-note.green{background:#e0f2e5}\n[data-scheme=\"light\"] .up-note.blue{background:#e2ebfc}\n[data-scheme=\"light\"] .up-note.purple{background:#eee4f9}\n[data-scheme=\"light\"] .up-note.amber{background:#f9edd5}\n[data-scheme=\"light\"] .up-note.rose{background:#f9e0e8}\n[data-scheme=\"light\"] dialog{box-shadow:0 20px 70px #17233238}\n[data-scheme=\"light\"] dialog::backdrop{background:#27354c68}\n[data-scheme=\"light\"] .filter-options button:not(.active){background:var(--panel);color:var(--text)}\n[data-density=\"compact\"]{--workspace-gap:7px;--workspace-pad:10px}\n[data-density=\"compact\"] .main{padding-top:6px}\n[data-density=\"compact\"] .up-title-open .poster{width:60px}\n[data-density=\"compact\"] .up-title-grid.poster .poster{width:100%}\n[data-density=\"compact\"] .historyline{padding-block:8px}\n[data-density=\"compact\"] .toolbar{margin-block:8px}\n[data-density=\"compact\"] .np-main .note-card{min-height:110px}\n[data-density=\"spacious\"]{--workspace-gap:19px;--workspace-pad:23px}\n[data-density=\"spacious\"] .up-title-open .poster{width:100px}\n[data-density=\"spacious\"] .up-title-grid.poster .poster{width:100%}\n[data-density=\"spacious\"] .historyline{padding-block:18px}\n[data-font=\"rounded\"] body{font-family:ui-rounded,\"Segoe UI\",system-ui,sans-serif}\n[data-font=\"serif\"] body{font-family:Georgia,\"Times New Roman\",serif}\n[data-font=\"mono\"] body{font-family:ui-monospace,Consolas,monospace;font-size:14px}\n[data-design=\"minimal\"] .panel,[data-design=\"minimal\"] .up-title-card,[data-design=\"minimal\"] .up-note,[data-design=\"minimal\"] .stat{box-shadow:none}\n[data-design=\"minimal\"] button{border-radius:5px}\n[data-design=\"minimal\"] .up-card-actions{background:var(--bg)}\n[data-design=\"minimal\"] .poster{border-radius:3px}\n[data-design=\"cinema\"] .up-title-card{box-shadow:0 7px 20px #0002}\n[data-design=\"cinema\"] .up-title-open{background:linear-gradient(135deg,var(--panel),var(--panel2))}\n[data-design=\"cinema\"] .up-title-grid.poster .up-title-open{padding:0}\n[data-design=\"cinema\"] .up-title-grid.poster .poster{border-radius:0;margin:0;display:block}\n[data-design=\"cinema\"] .up-title-grid.poster .up-title-text{padding:12px}\n[data-design=\"cinema\"] .up-title-text h3{font-size:17px;font-weight:750}\n[data-design=\"cinema\"] .up-library-section h3{font-size:18px;letter-spacing:-.3px}\n[data-design=\"glass\"] body{background:radial-gradient(ellipse at 100% 0%,var(--accent-soft),transparent 45%),var(--bg);background-attachment:fixed}\n[data-design=\"glass\"] .panel,[data-design=\"glass\"] .stat,[data-design=\"glass\"] .up-title-card,[data-design=\"glass\"] .np-sidebar,[data-design=\"glass\"] .watching-shortcut{background:linear-gradient(145deg,var(--panel2),var(--panel));box-shadow:0 8px 25px #00000013}\n[data-design=\"glass\"] .menu-strip{background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(15px)}\n[data-design=\"glass\"] button{border-radius:14px}\n[data-design=\"editorial\"] h2,[data-design=\"editorial\"] h3{font-family:Georgia,\"Times New Roman\",serif;font-weight:600;letter-spacing:-.2px}\n[data-design=\"editorial\"] .panel,[data-design=\"editorial\"] .up-title-card,[data-design=\"editorial\"] .up-note{border-width:1px 0;border-radius:0}\n[data-design=\"editorial\"] .up-title-card{border-top:3px solid var(--line)}\n[data-design=\"editorial\"] button,[data-design=\"editorial\"] .poster{border-radius:2px}\n[data-design=\"dashboard\"] .stat,[data-design=\"dashboard\"] .watching-shortcut{border-left:3px solid var(--accent)}\n[data-design=\"dashboard\"] .panel h3:first-child{border-bottom:1px solid var(--line);padding-bottom:9px;margin-bottom:10px}\n[data-design=\"dashboard\"] .up-title-card{border-top:2px solid var(--accent2)}\n[data-design=\"dashboard\"] .up-card-actions{background:var(--panel2)}\n[data-design=\"dashboard\"] button{border-radius:6px}\n/* Never reintroduce a gap beside the edge menu. */\n.menu-strip-inner{padding-left:0;padding-block:0}\n.menu-strip-inner>.menu-toggle{align-self:stretch;height:auto;min-height:54px;border-left:0;border-radius:0 10px 10px 0}\n.design-settings{padding:clamp(13px,2vw,24px)}\n.design-settings .split{align-items:flex-start;flex-wrap:wrap}\n.design-subtitle{margin:23px 0 10px}\n.theme-gallery,.design-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,170px),1fr));gap:10px}\n.design-theme,.design-choice{display:flex;flex-direction:column;text-align:left;overflow:hidden;background:var(--panel);border:1px solid var(--line);padding:0;gap:0;min-width:0;border-radius:12px}\n.design-theme.selected,.design-choice.selected{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}\n.theme-sample{background:var(--sample-bg);color:var(--sample-text);display:block;width:100%;height:96px;padding:8px}\n.sample-top{display:flex;align-items:center;gap:6px;font-size:10px;border-bottom:1px solid var(--sample-line);padding-bottom:4px}\n.sample-menu{font-size:14px;line-height:1}.sample-dot{margin-left:auto;width:6px;height:6px;border-radius:50%;background:var(--sample-accent)}\n.sample-inner{display:flex;gap:7px;margin-top:7px;background:var(--sample-panel);border:1px solid var(--sample-line);border-radius:5px;padding:5px}\n.sample-poster{width:25px;height:36px;border-radius:3px;background:linear-gradient(150deg,var(--sample-accent),var(--sample-panel2));flex:none}\n.sample-lines{display:flex;flex-direction:column;gap:4px;flex:1;align-items:flex-start;min-width:0}\n.sample-lines i{height:3px;width:75%;background:var(--sample-text);opacity:.75;border-radius:4px}.sample-lines i:nth-child(2){width:45%;opacity:.5}\n.sample-lines i.sample-progress{background:var(--sample-accent);width:60%;opacity:1}\n.sample-lines b{font-size:7px;line-height:1.2;color:var(--sample-ink);background:var(--sample-accent);padding:2px 5px;border-radius:2px}\n.theme-label{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 10px;width:100%;font-size:12px}\n.theme-label .meta{font-size:10px;white-space:nowrap}\n.design-choice{padding:10px;gap:5px;font-size:13px}\n.design-choice .meta{font-weight:400;line-height:1.4}\n.design-mini{display:flex;gap:5px;height:40px;align-items:stretch;width:100%;padding:5px;background:var(--bg);border:1px solid var(--line);border-radius:6px}\n.design-mini i{flex:1;background:var(--panel2);border:1px solid var(--line);border-radius:5px}\n.mini-minimal i{border-radius:1px;background:var(--panel)}.mini-cinema i{background:linear-gradient(135deg,var(--accent-soft),var(--panel2));border-radius:3px}.mini-cinema i:first-child{flex:1.8}\n.mini-glass i{background:linear-gradient(135deg,var(--panel2),var(--accent-soft));border-radius:8px}.mini-editorial i{border-radius:0;border-width:2px 0 1px}.mini-dashboard i{border-top:3px solid var(--accent);border-radius:2px}\n.design-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:12px;margin-top:12px}\n.design-controls input[type=color]{height:43px;padding:4px}\n@media(max-width:720px){.theme-gallery,.design-gallery{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.theme-label{flex-wrap:wrap;padding:7px}.theme-sample{height:92px}.design-settings .split button{font-size:12px}.panel{padding: min(var(--workspace-pad),16px)}.up-title-grid{gap:var(--workspace-gap)}.up-title-grid.list .up-title-open .poster{width:48px}}\n@media(prefers-reduced-motion:no-preference){.design-theme,.design-choice,.up-title-card,.up-note{transition:border-color .15s,box-shadow .15s}}\n";
 const themes={
-  slate:{},black:{bg:'#050505',panel:'#111111',panel2:'#1b1b1b',line:'#333333',text:'#f5f5f5',muted:'#b2b2b2',accent:'#d1efdd',accent2:'#96c9a9'},
-  midnight:{bg:'#0b1324',panel:'#142039',panel2:'#1d2d49',line:'#344663',text:'#eef4ff',muted:'#aabbd8',accent:'#c0d8ff',accent2:'#89b6f5'},
-  plum:{bg:'#191321',panel:'#241c31',panel2:'#302440',line:'#4e3d61',text:'#f8efff',muted:'#c6b6d6',accent:'#e6c2ff',accent2:'#c995f1'}
+  "slate": {
+    "name": "Dark Slate",
+    "group": "Dark",
+    "bg": "#10131b",
+    "panel": "#191e29",
+    "panel2": "#222938",
+    "line": "#30394b",
+    "text": "#f5f6fa",
+    "muted": "#aab4c6",
+    "accent": "#b4e4cb",
+    "accent2": "#8ecfb0"
+  },
+  "black": {
+    "name": "AMOLED Black",
+    "group": "Dark",
+    "bg": "#050505",
+    "panel": "#111111",
+    "panel2": "#1b1b1b",
+    "line": "#333333",
+    "text": "#f5f5f5",
+    "muted": "#b2b2b2",
+    "accent": "#d1efdd",
+    "accent2": "#96c9a9"
+  },
+  "midnight": {
+    "name": "Midnight Blue",
+    "group": "Dark",
+    "bg": "#0b1324",
+    "panel": "#142039",
+    "panel2": "#1d2d49",
+    "line": "#344663",
+    "text": "#eef4ff",
+    "muted": "#aabbd8",
+    "accent": "#c0d8ff",
+    "accent2": "#89b6f5"
+  },
+  "plum": {
+    "name": "Dark Plum",
+    "group": "Dark",
+    "bg": "#191321",
+    "panel": "#241c31",
+    "panel2": "#302440",
+    "line": "#4e3d61",
+    "text": "#f8efff",
+    "muted": "#c6b6d6",
+    "accent": "#e6c2ff",
+    "accent2": "#c995f1"
+  },
+  "graphite": {
+    "name": "Graphite",
+    "group": "Dark",
+    "bg": "#151618",
+    "panel": "#202226",
+    "panel2": "#2c2e33",
+    "line": "#44474e",
+    "text": "#f1f2f5",
+    "muted": "#b5b9c3",
+    "accent": "#e5e7eb",
+    "accent2": "#b9c2d0"
+  },
+  "ocean": {
+    "name": "Deep Ocean",
+    "group": "Dark",
+    "bg": "#071b24",
+    "panel": "#102b37",
+    "panel2": "#1b3947",
+    "line": "#315566",
+    "text": "#edfaff",
+    "muted": "#a8c9d6",
+    "accent": "#7de3ed",
+    "accent2": "#55c6d6"
+  },
+  "forest": {
+    "name": "Evergreen",
+    "group": "Dark",
+    "bg": "#101d17",
+    "panel": "#1b2c23",
+    "panel2": "#263b2e",
+    "line": "#405947",
+    "text": "#f0f8ee",
+    "muted": "#b0c9b3",
+    "accent": "#bce6a6",
+    "accent2": "#92cc83"
+  },
+  "burgundy": {
+    "name": "Cinema Red",
+    "group": "Dark",
+    "bg": "#1b1117",
+    "panel": "#291a22",
+    "panel2": "#392630",
+    "line": "#593742",
+    "text": "#fff0f2",
+    "muted": "#d1b0ba",
+    "accent": "#ff9eac",
+    "accent2": "#f68092"
+  },
+  "espresso": {
+    "name": "Espresso",
+    "group": "Dark",
+    "bg": "#1b1510",
+    "panel": "#2a211a",
+    "panel2": "#392c22",
+    "line": "#5a4635",
+    "text": "#fff4e5",
+    "muted": "#d0bda8",
+    "accent": "#f2ce9a",
+    "accent2": "#e1ae6c"
+  },
+  "cobalt": {
+    "name": "Royal Indigo",
+    "group": "Dark",
+    "bg": "#11152c",
+    "panel": "#1b2140",
+    "panel2": "#282e50",
+    "line": "#434c76",
+    "text": "#f3f2ff",
+    "muted": "#bdc4e2",
+    "accent": "#b5b4ff",
+    "accent2": "#a0a7f9"
+  },
+  "neon": {
+    "name": "Cyber Teal",
+    "group": "Dark",
+    "bg": "#071415",
+    "panel": "#102122",
+    "panel2": "#183031",
+    "line": "#2e5151",
+    "text": "#e5fffa",
+    "muted": "#a3ceca",
+    "accent": "#65f5c8",
+    "accent2": "#46d8ae"
+  },
+  "paper": {
+    "name": "Cloud White",
+    "group": "Light",
+    "bg": "#f3f5f8",
+    "panel": "#ffffff",
+    "panel2": "#e9edf3",
+    "line": "#c4cdd9",
+    "text": "#202a38",
+    "muted": "#4f5d70",
+    "accent": "#185f96",
+    "accent2": "#246caa"
+  },
+  "sand": {
+    "name": "Warm Sand",
+    "group": "Light",
+    "bg": "#f5efe5",
+    "panel": "#fffcf6",
+    "panel2": "#eee3d3",
+    "line": "#d7c6b0",
+    "text": "#392d25",
+    "muted": "#6c594b",
+    "accent": "#855021",
+    "accent2": "#935c2b"
+  },
+  "lavender": {
+    "name": "Lavender Mist",
+    "group": "Light",
+    "bg": "#f1eef9",
+    "panel": "#fcfaff",
+    "panel2": "#e8e1f4",
+    "line": "#d3c8e6",
+    "text": "#30223e",
+    "muted": "#655674",
+    "accent": "#674396",
+    "accent2": "#7951ac"
+  },
+  "rose": {
+    "name": "Rose Quartz",
+    "group": "Light",
+    "bg": "#faeff1",
+    "panel": "#fffafb",
+    "panel2": "#f4e1e5",
+    "line": "#e3c5ce",
+    "text": "#402a32",
+    "muted": "#77525e",
+    "accent": "#9a3d59",
+    "accent2": "#ad4968"
+  },
+  "mint": {
+    "name": "Soft Mint",
+    "group": "Light",
+    "bg": "#eaf4ed",
+    "panel": "#fafffb",
+    "panel2": "#dcece1",
+    "line": "#bcd5c6",
+    "text": "#223c30",
+    "muted": "#456858",
+    "accent": "#206548",
+    "accent2": "#287656"
+  }
 };
-const prefs=Object.assign({theme:'slate',layout:'compact',size:180,continue:true,summary:true,pinned:true,hiddenNav:[],order:[],accent:'',backup:true},config.workspace||{});
+const workspaceDesigns={"classic":{"name":"Classic","desc":"The original rounded workspace."},"minimal":{"name":"Minimal","desc":"Flat panels, small corners and clean lines."},"cinema":{"name":"Cinema","desc":"Rich contrast, dramatic cards and large poster artwork."},"glass":{"name":"Soft Glass","desc":"Subtle gradients and translucent surfaces."},"editorial":{"name":"Editorial","desc":"Fine rules, sharp corners and serif headlines."},"dashboard":{"name":"Dashboard","desc":"Structured cards with accent rails and compact controls."}};
+const prefs=Object.assign({theme:'slate',layout:'compact',size:180,continue:true,summary:true,pinned:true,hiddenNav:[],order:[],accent:'',backup:true,design:'classic',density:'normal',font:'system'},config.workspace||{});
 let collectionFilter='',noteShelf='active',calendarOffset=0,globalQuery='',noteSession=null,autosaveTimer=null,recSeq=0;
 const BACKUP_KEY='watch-history-auto-backup-v1',ALERT_READ='watch-history-notification-read-v1';
 let alertRead={};try{alertRead=JSON.parse(localStorage.getItem(ALERT_READ)||'{}')||{}}catch{}
+function lum(hex){
+  const rgb=hex.slice(1).match(/../g).map(x=>parseInt(x,16)/255).map(x=>x<=.04045?x/12.92:Math.pow((x+.055)/1.055,2.4));
+  return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2];
+}
+function ratio(a,b){const x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)}
+function inkFor(color){return ratio(color,'#101010')>=ratio(color,'#ffffff')?'#101010':'#ffffff'}
+function mixColor(a,b,w){return '#'+[1,3,5].map(i=>Math.round(parseInt(a.slice(i,i+2),16)*(1-w)+parseInt(b.slice(i,i+2),16)*w).toString(16).padStart(2,'0')).join('')}
+function safeAccent(accent,p){
+  if(ratio(accent,p.panel)>=4.5&&ratio(accent,p.bg)>=4.5&&ratio(accent,p.panel2)>=4.5)return accent;
+  const target=p.group==='Light'?'#101010':'#ffffff';
+  for(let i=1;i<=20;i++){const c=mixColor(accent,target,i/20);if(ratio(c,p.panel)>=4.5&&ratio(c,p.bg)>=4.5&&ratio(c,p.panel2)>=4.5)return c}
+  return p.accent;
+}
 function applyWorkspacePrefs(){
-  const root=document.documentElement;
-  for(const k of ['bg','panel','panel2','line','text','muted','accent','accent2'])root.style.removeProperty('--'+k);
-  for(const [k,v] of Object.entries(themes[prefs.theme]||{}))root.style.setProperty('--'+k,v);
-  if(/^#[0-9a-f]{6}$/i.test(prefs.accent||'')){
-    root.style.setProperty('--accent',prefs.accent);root.style.setProperty('--accent2',prefs.accent);
-  }
-  root.style.setProperty('--poster-size',Math.max(120,Math.min(260,Number(prefs.size)||180))+'px');
+  const root=document.documentElement,p=themes[prefs.theme]||themes.slate;
+  const requested=/^#[0-9a-f]{6}$/i.test(prefs.accent||'')?prefs.accent:p.accent;
+  const accent=safeAccent(requested,p);
+  const vars={bg:p.bg,panel:p.panel,panel2:p.panel2,line:p.line,text:p.text,muted:p.muted,accent,accent2:safeAccent(prefs.accent?accent:p.accent2,p),'accent-ink':inkFor(accent),'accent-soft':mixColor(p.panel,accent,p.group==='Light'?.12:.16),'input-bg':mixColor(p.bg,p.panel,p.group==='Light'?.7:.25),'danger':p.group==='Light'?'#a0243d':'#ffadb8','radius':({classic:18,minimal:6,cinema:12,glass:23,editorial:2,dashboard:8}[prefs.design]||18)+'px','poster-size':Math.max(120,Math.min(260,Number(prefs.size)||180))+'px'};
+  for(const [k,v] of Object.entries(vars))root.style.setProperty('--'+k,v);
+  root.style.colorScheme=p.group==='Light'?'light':'dark';
+  root.dataset.theme=prefs.theme in themes?prefs.theme:'slate';
+  root.dataset.scheme=p.group.toLowerCase();
+  root.dataset.design=prefs.design in workspaceDesigns?prefs.design:'classic';
+  root.dataset.density=['compact','normal','spacious'].includes(prefs.density)?prefs.density:'normal';
+  root.dataset.font=['system','rounded','serif','mono'].includes(prefs.font)?prefs.font:'system';
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content',p.bg);
+}
+function selectTheme(k){if(!themes[k])return;prefs.accent='';setWorkspacePref('theme',k)}
+function resetVisualDesign(){Object.assign(prefs,{theme:'slate',design:'classic',density:'normal',font:'system',accent:''});config.workspace=prefs;saveConfig();applyWorkspacePrefs();renderSettings();renderNav();notify('Appearance restored to defaults')}
+function themePreview(k,p){
+  const selected=prefs.theme===k,accent=safeAccent(p.accent,p);
+  return '<button type="button" class="design-theme '+(selected?'selected':'')+'" data-theme-choice="'+esc(k)+'" aria-pressed="'+selected+'" onclick="selectTheme(this.dataset.themeChoice)"><span class="theme-sample" style="--sample-bg:'+p.bg+';--sample-panel:'+p.panel+';--sample-panel2:'+p.panel2+';--sample-line:'+p.line+';--sample-text:'+p.text+';--sample-accent:'+accent+';--sample-ink:'+inkFor(accent)+'"><span class="sample-top"><span class="sample-menu">≡</span><span>Library</span><span class="sample-dot"></span></span><span class="sample-inner"><span class="sample-poster"></span><span class="sample-lines"><i></i><i></i><i class="sample-progress"></i><b>Watched</b></span></span></span><span class="theme-label"><strong>'+esc(p.name)+'</strong><span class="meta">'+(selected?'Selected':p.group)+'</span></span></button>';
+}
+function designSettings(){
+  const panel=document.createElement('section');panel.className='panel design-settings';
+  panel.innerHTML='<div class="split"><div><h2>Appearance studio</h2><p class="muted">Choose a colour palette, interface design and reading density.</p></div><button class="ghost" onclick="resetVisualDesign()">Reset appearance</button></div>'+['Dark','Light'].map(group=>'<h3 class="design-subtitle">'+group+' themes</h3><div class="theme-gallery">'+Object.entries(themes).filter(([k,p])=>p.group===group).map(([k,p])=>themePreview(k,p)).join('')+'</div>').join('')+'<h3 class="design-subtitle">Interface designs</h3><div class="design-gallery">'+Object.entries(workspaceDesigns).map(([k,d])=>'<button class="design-choice '+(prefs.design===k?'selected':'')+'" data-style="'+k+'" aria-pressed="'+(prefs.design===k)+'" onclick="setWorkspacePref(\'design\',this.dataset.style)"><span class="design-mini mini-'+k+'"><i></i><i></i><i></i></span><strong>'+esc(d.name)+'</strong><span class="meta">'+esc(d.desc)+'</span></button>').join('')+'</div><div class="design-controls"><div class="field"><label for="densityChoice">Spacing</label><select id="densityChoice" onchange="setWorkspacePref(\'density\',this.value)">'+[['compact','Compact'],['normal','Comfortable'],['spacious','Spacious']].map(([k,l])=>'<option value="'+k+'" '+(prefs.density===k?'selected':'')+'>'+l+'</option>').join('')+'</select></div><div class="field"><label for="fontChoice">Typography</label><select id="fontChoice" onchange="setWorkspacePref(\'font\',this.value)">'+[['system','System sans-serif'],['rounded','Rounded sans-serif'],['serif','Serif'],['mono','Monospace']].map(([k,l])=>'<option value="'+k+'" '+(prefs.font===k?'selected':'')+'>'+l+'</option>').join('')+'</select></div><div class="field"><label for="customAccent">Custom accent colour</label><input type="color" id="customAccent" value="'+esc(/^#[0-9a-f]{6}$/i.test(prefs.accent||'')?prefs.accent:((themes[prefs.theme]||themes.slate).accent))+'" onchange="setWorkspacePref(\'accent\',this.value)"></div></div><div class="row"><button onclick="setWorkspacePref(\'accent\',\'\')">Use theme accent</button><button onclick="fullscreenWorkspace()">Toggle full screen</button></div><p class="notice">Appearance is stored in this browser. Custom colours are adjusted automatically when needed for text contrast.</p>';
+  return panel;
 }
 function setWorkspacePref(key,value){prefs[key]=value;config.workspace=prefs;saveConfig();applyWorkspacePrefs();if(view==='library')renderLibrary();else if(view==='settings')renderSettings();renderNav()}
 function renderNav(){
@@ -600,7 +820,7 @@ function fullscreenWorkspace(){if(document.fullscreenElement){document.exitFulls
 function moveNav(v,dir){const order=[...navs.map(x=>x[0])].sort((a,b)=>(prefs.order.indexOf(a)<0?999:prefs.order.indexOf(a))-(prefs.order.indexOf(b)<0?999:prefs.order.indexOf(b))),i=order.indexOf(v),j=i+dir;if(i<0||j<0||j>=order.length)return;[order[i],order[j]]=[order[j],order[i]];setWorkspacePref('order',order)}
 function toggleNav(v,on){const s=new Set(prefs.hiddenNav);if(on)s.delete(v);else s.add(v);setWorkspacePref('hiddenNav',[...s])}
 function renderSettings(){
-  old_renderSettings();const e=document.createElement('section');e.innerHTML='<div class="panel"><h3>Workspace appearance</h3><div class="formgrid"><div class="field"><label for="themeChoice">Theme</label><select id="themeChoice" onchange="setWorkspacePref(\'theme\',this.value)">'+Object.keys(themes).map(k=>'<option value="'+k+'" '+(prefs.theme===k?'selected':'')+'>'+k+'</option>').join('')+'</select></div><div class="field"><label for="accentChoice">Custom accent</label><input id="accentChoice" type="color" value="'+esc(/^#[0-9a-f]{6}$/i.test(prefs.accent||'')?prefs.accent:'#b4e4cb')+'" onchange="setWorkspacePref(\'accent\',this.value)"></div></div><div class="row"><button onclick="setWorkspacePref(\'accent\',\'\')">Reset accent</button><button onclick="fullscreenWorkspace()">Toggle full screen</button></div><div class="up-checks">'+[['summary','Library overview'],['continue','Continue watching'],['pinned','Pinned titles section']].map(([k,l])=>'<label><input type="checkbox" '+(prefs[k]?'checked':'')+' onchange="setWorkspacePref(\''+k+'\',this.checked)">'+l+'</label>').join('')+'</div></div><div class="panel"><h3>Customize navigation</h3>'+[...navs].sort((a,b)=>(prefs.order.indexOf(a[0])<0?999:prefs.order.indexOf(a[0]))-(prefs.order.indexOf(b[0])<0?999:prefs.order.indexOf(b[0]))).map(([v,l])=>'<div class="historyline"><label class="grow up-checkline"><input type="checkbox" '+(!prefs.hiddenNav.includes(v)?'checked':'')+' '+(v==='settings'?'disabled':'')+' onchange="toggleNav(\''+v+'\',this.checked)">'+esc(l)+'</label><button onclick="moveNav(\''+v+'\',-1)">Up</button><button onclick="moveNav(\''+v+'\',1)">Down</button></div>').join('')+'</div><div class="panel"><h3>Automatic local backups</h3><p class="muted">One snapshot per day while the website is open, stored in this browser. Download a copy for protection against device loss.</p><label class="up-checkline"><input type="checkbox" '+(prefs.backup?'checked':'')+' onchange="setWorkspacePref(\'backup\',this.checked)">Enable daily snapshot</label><div class="row"><button onclick="automaticBackup(true)">Create snapshot now</button><button onclick="downloadAutomaticBackup()">Download snapshot</button></div></div><div class="panel"><h3>Keyboard shortcuts</h3><p>Alt + L Library · Alt + S Search · Alt + N Notepad · Alt + C Calendar · Alt + G Global search · Alt + F Full screen</p><p class="notice">Appearance, layout and navigation preferences are local to this browser.</p></div><div class="panel"><h3>Privacy</h3><p class="muted">The shared Firebase database is public. A cosmetic website lock would not protect its contents; real privacy requires authentication and private database rules.</p></div>';$('main').appendChild(e);
+  old_renderSettings();const e=document.createElement('section');e.innerHTML='<div class="panel"><h3>Library sections</h3><div class="up-checks">'+[['summary','Library overview'],['continue','Continue watching'],['pinned','Pinned titles section']].map(([k,l])=>'<label><input type="checkbox" '+(prefs[k]?'checked':'')+' onchange="setWorkspacePref(\''+k+'\',this.checked)">'+l+'</label>').join('')+'</div></div><div class="panel"><h3>Customize navigation</h3>'+[...navs].sort((a,b)=>(prefs.order.indexOf(a[0])<0?999:prefs.order.indexOf(a[0]))-(prefs.order.indexOf(b[0])<0?999:prefs.order.indexOf(b[0]))).map(([v,l])=>'<div class="historyline"><label class="grow up-checkline"><input type="checkbox" '+(!prefs.hiddenNav.includes(v)?'checked':'')+' '+(v==='settings'?'disabled':'')+' onchange="toggleNav(\''+v+'\',this.checked)">'+esc(l)+'</label><button onclick="moveNav(\''+v+'\',-1)">Up</button><button onclick="moveNav(\''+v+'\',1)">Down</button></div>').join('')+'</div><div class="panel"><h3>Automatic local backups</h3><p class="muted">One snapshot per day while the website is open, stored in this browser. Download a copy for protection against device loss.</p><label class="up-checkline"><input type="checkbox" '+(prefs.backup?'checked':'')+' onchange="setWorkspacePref(\'backup\',this.checked)">Enable daily snapshot</label><div class="row"><button onclick="automaticBackup(true)">Create snapshot now</button><button onclick="downloadAutomaticBackup()">Download snapshot</button></div></div><div class="panel"><h3>Keyboard shortcuts</h3><p>Alt + L Library · Alt + S Search · Alt + N Notepad · Alt + C Calendar · Alt + G Global search · Alt + F Full screen</p><p class="notice">Appearance, layout and navigation preferences are local to this browser.</p></div><div class="panel"><h3>Privacy</h3><p class="muted">The shared Firebase database is public. A cosmetic website lock would not protect its contents; real privacy requires authentication and private database rules.</p></div>';$('main').prepend(designSettings());$('main').appendChild(e);
 }
 function repaintRemote(){
   if(activeId&&db.items[activeId]?.trashedAt)closeModal();
@@ -610,7 +830,7 @@ function repaintRemote(){
 function initUpgrade(){
   if(!Array.isArray(prefs.hiddenNav))prefs.hiddenNav=[];if(!Array.isArray(prefs.order))prefs.order=[];
   applyWorkspacePrefs();installNoteStyles();
-  const style=document.createElement('style');style.textContent=UPGRADE_CSS;document.head.appendChild(style);
+  const style=document.createElement('style');style.textContent=UPGRADE_CSS+APPEARANCE_CSS;document.head.appendChild(style);
   const sync=document.createElement('span');sync.id='workspaceSync';sync.className='up-sync';sync.setAttribute('role','status');$('headerAction').before(sync);
   document.addEventListener('keydown',e=>{if(!e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||$('modal').open||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return;const map={l:'library',s:'discover',n:'notepad',c:'calendar',g:'global'};const k=e.key.toLowerCase();if(map[k]){e.preventDefault();go(map[k])}else if(k==='f'){e.preventDefault();fullscreenWorkspace()}});
   $('modal').addEventListener('cancel',e=>{if(noteSession){e.preventDefault();closeModal()}});
