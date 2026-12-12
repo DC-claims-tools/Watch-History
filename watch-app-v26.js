@@ -591,15 +591,28 @@ function titleCard(t,quick=true){
   return '<article class="up-title-card"><button class="up-title-open" data-id="'+id+'" onclick="openDetail(this.dataset.id)">'+poster(t)+'<div class="up-title-text"><h3>'+esc(t.title)+'</h3><div class="meta">'+(t.type==='movie'?'Movie':'TV show')+(t.year?' · '+esc(t.year):'')+'</div><span class="tag '+(i.started?'':'neutral')+'">'+esc(i.status)+'</span>'+releaseHTML(i)+(t.type==='tv'?'<div class="meta">'+i.watched+'/'+i.total+' episodes</div><div class="bar"><i style="width:'+(i.total?i.watched/i.total*100:0)+'%"></i></div>':'')+(cs.length?'<div class="meta">'+esc(cs.map(c=>c.title).join(' · '))+'</div>':'')+'</div></button><div class="up-card-actions"><button class="ghost" data-id="'+id+'" onclick="toggleTitlePin(this.dataset.id)" aria-label="'+(t.pinned?'Unpin':'Pin')+' title">'+(t.pinned?'Unpin':'Pin')+'</button><button class="ghost" data-id="'+id+'" onclick="chooseCollections(this.dataset.id)">Collection</button>'+(quick&&i.next&&i.status==='Watching'?'<button class="primary" data-id="'+id+'" data-ep="'+esc(i.next.id)+'" onclick="quickWatch(this.dataset.id,this.dataset.ep)">S'+i.next.season+' E'+i.next.number+' watched</button>':quick&&t.type==='movie'&&!t.movieWatched?'<button class="primary" data-id="'+id+'" onclick="quickWatch(this.dataset.id)">Watched</button>':'')+'</div></article>';
 }
 function quickWatch(id,eid){const t=db.items[id];if(!t)return;if(t.type==='movie'){if(!t.movieWatched)toggleMovie(id)}else{const e=episodes(t).find(x=>x.id===eid);if(e&&!e.watched&&available(e))toggleEpisode(id,eid,true)}}
+function libraryMediaView(type){
+  if(!['all','tv','movie'].includes(type))return;
+  collectionFilter='';query='';selectLibraryFilter(type);
+}
+function libraryMediaButtons(){
+  const titles=all();
+  return '<div class="media-switch" role="group" aria-label="Browse movies and TV shows">'+[['all','All titles',titles.length],['tv','TV Shows',titles.filter(t=>t.type==='tv').length],['movie','Movies',titles.filter(t=>t.type==='movie').length]].map(([k,label,n])=>'<button type="button" class="media-tab '+(filter===k?'active':'')+'" aria-pressed="'+(filter===k)+'" data-type="'+k+'" onclick="libraryMediaView(this.dataset.type)"><span>'+label+'</span><strong>'+n+'</strong></button>').join('')+'</div>';
+}
+function librarySection(label,rows,kind,layout,empty=true){
+  const grid='<div class="up-title-grid '+layout+'">'+rows.map(t=>titleCard(t)).join('')+'</div>';
+  return '<section class="media-section"><div class="media-section-heading"><h2>'+esc(label)+'</h2><span class="meta">'+rows.length+' '+(rows.length===1?'title':'titles')+'</span></div>'+(rows.length?grid:empty?'<div class="empty media-empty"><p>No '+(kind==='tv'?'TV shows':'movies')+' match'+(query||collectionFilter||!['all','tv','movie'].includes(filter)?' the current filters.':' your library yet.')+'</p><button class="ghost" data-kind="'+kind+'" onclick="go(\'discover\');searchKind=this.dataset.kind;$(\'catalogType\').value=searchKind">+ Add '+(kind==='tv'?'TV show':'movie')+'</button></div>':'')+'</section>';
+}
 function renderLibrary(){
   old_renderLibrary();
   const main=$('main'),toolbar=main.querySelector('.toolbar'),summary=main.querySelector('.watching-summary');
+  if(toolbar){const media=document.createElement('div');media.innerHTML=libraryMediaButtons();toolbar.before(media)}
   if(summary){if(!prefs.summary)summary.hidden=true;else{const a=all(),n=a.filter(t=>{const i=info(t);return i.newSeason||i.newEpisodes}).length;const b=document.createElement('button');b.className='watching-shortcut '+(n?'has-releases':'');b.onclick=()=>{collectionFilter='';query='';selectLibraryFilter('new')};b.innerHTML='<span class="watching-count">'+n+'</span><span class="watching-summary-text"><strong>New releases</strong><span class="meta">New seasons and episodes</span></span>';summary.appendChild(b);summary.style.gridTemplateColumns='repeat(3,minmax(0,1fr))'}}
   if(toolbar){const extra=document.createElement('div');extra.className='up-library-controls';extra.innerHTML='<label class="sr-only" for="layoutMode">Library layout</label><select id="layoutMode" onchange="setWorkspacePref(\'layout\',this.value)"><option value="compact">Compact cards</option><option value="poster">Poster grid</option><option value="list">List</option><option value="detail">Detailed cards</option></select><label class="up-size">Card size <input type="range" min="120" max="260" value="'+Number(prefs.size)+'" oninput="prefs.size=+this.value;applyWorkspacePrefs()" onchange="setWorkspacePref(\'size\',+this.value)"></label><select aria-label="Collection filter" onchange="collectionFilter=this.value;renderCards()"><option value="">All collections</option>'+collections().map(c=>'<option value="'+esc(c.id)+'" '+(collectionFilter===c.id?'selected':'')+'>'+esc(c.title)+'</option>').join('')+'</select><button onclick="go(\'collections\')">Collections</button>';toolbar.after(extra);$('layoutMode').value=prefs.layout}
   if(!query&&!collectionFilter&&filter==='all'){
     let groups='';
     const pins=all().filter(t=>t.pinned),watch=all().filter(t=>info(t).status==='Watching').sort((a,b)=>String(info(b).last||'').localeCompare(String(info(a).last||''))).slice(0,8);
-    if(prefs.pinned&&pins.length)groups+='<section class="up-library-section"><h3>Pinned</h3><div class="up-title-grid compact">'+pins.map(t=>titleCard(t)).join('')+'</div></section>';
+    if(prefs.pinned&&pins.length){for(const [kind,label] of [['tv','Pinned TV Shows'],['movie','Pinned Movies']]){const group=pins.filter(t=>t.type===kind);if(group.length)groups+='<section class="up-library-section"><h3>'+label+'</h3><div class="up-title-grid compact">'+group.map(t=>titleCard(t)).join('')+'</div></section>'}}
     if(prefs.continue&&watch.length)groups+='<section class="up-library-section"><h3>Continue watching</h3><div class="up-title-grid compact">'+watch.map(t=>titleCard(t)).join('')+'</div></section>';
     if(groups){const el=document.createElement('div');el.id='upLibrarySections';el.innerHTML=groups;$('cards').before(el)}
   }
@@ -610,7 +623,9 @@ function renderCards(){
   if($('upLibrarySections'))$('upLibrarySections').hidden=!!query||!!collectionFilter||filter!=='all';
   const rows=all().filter(t=>{const i=info(t);return(!collectionFilter||collectionIds(t).includes(collectionFilter))&&(!query||norm([t.title,t.year,...(t.aliases||[])].join(' ')).includes(norm(query)))&&(filter==='all'||filter===t.type||filter===i.status||(filter==='Completed'&&i.done)||(filter==='new'&&(i.newSeason||i.newEpisodes)))});
   rows.sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(filter==='Watching'?Number(!!(info(b).newSeason||info(b).newEpisodes))-Number(!!(info(a).newSeason||info(a).newEpisodes)):0)||(sort==='title'?a.title.localeCompare(b.title):sort==='added'?String(b.addedAt||'').localeCompare(String(a.addedAt||'')):String(info(b).last||b.addedAt||'').localeCompare(String(info(a).last||a.addedAt||''))));
-  root.innerHTML=rows.length?'<div class="up-title-grid '+(['compact','poster','list','detail'].includes(prefs.layout)?prefs.layout:'compact')+'">'+rows.map(t=>titleCard(t)).join('')+'</div>':'<div class="empty"><h3>No matching titles</h3><p>Change the search or filters, or add a title.</p><button class="primary" onclick="go(\'discover\')">Find a title</button></div>';
+  const layout=['compact','poster','list','detail'].includes(prefs.layout)?prefs.layout:'compact',tv=rows.filter(t=>t.type==='tv'),movies=rows.filter(t=>t.type==='movie');
+  const showTV=filter!=='movie',showMovies=filter!=='tv'&&filter!=='Watching'&&filter!=='new';
+  root.innerHTML=(showTV?librarySection('TV Shows',tv,'tv',layout):'')+(showMovies?librarySection('Movies',movies,'movie',layout):'');
 }
 function releaseEvents(){
   const out=[];
@@ -830,7 +845,7 @@ function repaintRemote(){
 function initUpgrade(){
   if(!Array.isArray(prefs.hiddenNav))prefs.hiddenNav=[];if(!Array.isArray(prefs.order))prefs.order=[];
   applyWorkspacePrefs();installNoteStyles();
-  const style=document.createElement('style');style.textContent=UPGRADE_CSS+APPEARANCE_CSS;document.head.appendChild(style);
+  const style=document.createElement('style');style.textContent=UPGRADE_CSS+APPEARANCE_CSS+"\n.media-switch{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0 8px}\n.media-tab{display:flex;align-items:center;justify-content:space-between;gap:6px;text-align:left;background:var(--panel);min-height:44px;padding:9px 13px}\n.media-tab strong{font-size:16px;font-variant-numeric:tabular-nums}\n.media-tab.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}\n.media-section{margin-top:20px}.media-section+.media-section{border-top:1px solid var(--line);padding-top:16px}\n.media-section-heading{display:flex;align-items:baseline;justify-content:space-between;gap:10px}.media-section-heading h2{font-size:20px;letter-spacing:-.3px}\n.media-empty{padding:16px;margin-top:9px}.media-empty button{margin-top:8px}\n@media(max-width:720px){.media-switch{gap:5px}.media-tab{font-size:12px;padding:8px;min-height:42px}.media-tab strong{font-size:14px}.media-section-heading h2{font-size:18px}}\n";document.head.appendChild(style);
   const sync=document.createElement('span');sync.id='workspaceSync';sync.className='up-sync';sync.setAttribute('role','status');$('headerAction').before(sync);
   document.addEventListener('keydown',e=>{if(!e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||$('modal').open||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return;const map={l:'library',s:'discover',n:'notepad',c:'calendar',g:'global'};const k=e.key.toLowerCase();if(map[k]){e.preventDefault();go(map[k])}else if(k==='f'){e.preventDefault();fullscreenWorkspace()}});
   $('modal').addEventListener('cancel',e=>{if(noteSession){e.preventDefault();closeModal()}});
