@@ -7,6 +7,23 @@ body{background:radial-gradient(ellipse at 15% -20%,#40232b80,transparent 49%),v
 @media(max-width:720px){nav{padding:12px 15px}.brand strong{font-size:15px}.brand-sub{display:none}.headlabel{font-size:9px;letter-spacing:.8px}main{padding:16px 14px 35px}.hero{grid-template-columns:1fr;gap:15px;padding:20px 17px}.hero h1{margin-top:4px}.exam-rules{border-top:1px solid #44414b;padding-top:13px}.rule:first-child{border:0}.rule{padding:5px 6px}.stats{margin:12px 0 20px;gap:7px}.stat{padding:11px}.stat b{font-size:20px}.stat small{font-size:10px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.tile{padding:12px;gap:6px}.tile h3{font-size:14px}.level{font-size:9px}.layout{grid-template-columns:1fr}.question-panel{padding:17px;min-height:0}.question-text{font-size:20px}.choice{padding:13px 11px;font-size:14px}.choice.selected{padding:12px 10px}.actions button{font-size:12px;padding:9px 10px}.timer-panel{padding:15px}.timer{font-size:28px}.numbers{grid-template-columns:repeat(10,minmax(0,1fr));gap:5px}.numbers button{height:31px;font-size:11px}.section-head{align-items:flex-start}.result-summary{padding:18px;gap:12px}.score-ring{width:88px;height:88px}.score-ring span{font-size:19px}.score-ring:before{inset:6px}.score{font-size:40px}.topic-row{grid-template-columns:minmax(0,1fr) 50px 31px;gap:8px}.review{padding:15px}}
 @media(max-width:350px){.grid{grid-template-columns:1fr}.headlabel{display:none}.mode-label{width:100%}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Full-window layout: keep all panels responsive without a centered maximum width. */
+html{min-height:100%;width:100%}
+body{min-height:100dvh;display:flex;flex-direction:column}
+header{width:100%}
+nav,main{width:100%;max-width:none;margin:0}
+nav{padding-inline:clamp(14px,1.4vw,28px)}
+main{flex:1;padding:20px clamp(14px,1.4vw,28px) 26px}
+.hero h1,.hero p{max-width:none}
+.hero{grid-template-columns:minmax(0,1.45fr) minmax(0,1fr)}
+.grid{grid-template-columns:repeat(5,minmax(0,1fr))}
+.layout{grid-template-columns:minmax(0,1fr) clamp(260px,22vw,340px)}
+.question-panel{min-height:calc(100dvh - 224px)}
+@media(min-width:1440px){.hero{padding:34px}.tile{padding:20px}.question-panel{padding:32px}}
+@media(max-width:1020px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}.layout{grid-template-columns:minmax(0,1fr) 240px}}
+@media(max-width:720px){main{padding:14px 12px 24px}.hero{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.layout{grid-template-columns:1fr}.question-panel{min-height:0}}
+@media(max-width:350px){.grid{grid-template-columns:1fr}}
 </style></head><body><header><nav><div class="brand"><span class="flagmark" aria-hidden="true"><svg viewBox="0 0 48 32"><path fill="#e34e58" d="M0 0h12v32H0zm36 0h12v32H36z"/><path fill="#f7f4ef" d="M12 0h24v32H12z"/><path fill="#d53d48" d="m24 5 2.3 5 2.7-1.4-.8 6 3.1-2 .8 2.5 3-.3-1.4 4-1.5.8 1 2.4-8.3-1v5h-1.8v-5l-8.2 1 1-2.4-1.5-.8-1.4-4 3 .3.8-2.5 3.1 2-.8-6 2.6 1.4z"/></svg></span><strong>Citizenship<span class="brand-sub"> / Canada</span></strong></div><span class="headlabel">ADVANCED PRACTICE</span></nav></header><main id="app"></main><script src="advanced-bank.js"></script><script>
 "use strict";
 const all=advancedBank, app=document.getElementById("app"), key="canada-citizenship-v2-advanced";
