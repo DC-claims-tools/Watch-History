@@ -92,7 +92,7 @@ function renderDiscover(){cancelSearch();$('main').innerHTML=renderPageHeader('F
 async function getJSON(url,opts){let r=await fetch(url,opts);if(!r.ok)throw Error('Catalogue returned '+r.status);return r.json()}
 function tmdb(path){let k=movieCredential();return getJSON('https://api.themoviedb.org/3'+path,{headers:k.length>40?{Authorization:'Bearer '+k}:{}})}
 async function tget(path){let k=movieCredential();if(!k)throw Error('TMDB key not set');return k.length>40?tmdb(path):getJSON('https://api.themoviedb.org/3'+path+(path.includes('?')?'&':'?')+'api_key='+encodeURIComponent(k))}
-let currentResults=[];function match(t){return all().find(x=>x.id===t.id||x.type===t.type&&norm(x.title)===norm(t.title)&&(!x.year||!t.year||String(x.year)===String(t.year)))}
+let currentResults=[];function match(t){return all().find(x=>x.id===t.id||x.type===t.type&&(x.source&&x.source===t.source&&x.externalId!=null&&t.externalId!=null&&String(x.externalId)===String(t.externalId)||norm(x.title)===norm(t.title)&&(!x.year||!t.year||String(x.year)===String(t.year))))}
 let searchKind='both',librarySearchKind='both',searchTimer=null,searchController=null,searchCache=new Map(),moviePage=0,movieTotalPages=0,catalogueSearching=false,lastCatalogueFailure=false;
 function cancelSearch(){catalogueSearching=false;searchSeq++;if(searchTimer!==null)clearTimeout(searchTimer);searchTimer=null;if(searchController)searchController.abort();searchController=null}
 function titleRank(t,n){const a=norm(t.title);return a===n?0:a.startsWith(n)?1:a.split(' ').some(x=>x.startsWith(n))?2:a.includes(n)?3:4}
@@ -159,7 +159,7 @@ function bulkWatchEligible(t,e){
 }
 function canBulkWatch(t){
   if(t.type==='movie')return !t.movieWatched;
-  return episodes(t).some(e=>bulkWatchEligible(t,e))||(!episodes(t).length&&t.source==='maze');
+  return episodes(t).some(e=>bulkWatchEligible(t,e))||(!episodes(t).length&&(t.source==='maze'||t.catalogueLookup));
 }
 function markReleasedEpisodes(t,stamp){
   let count=0;
@@ -192,7 +192,8 @@ async function markTitleWatched(candidate,button){
   if(button){button.disabled=true;button.textContent='Saving…'}
   try{
     let show=null,list=null,catalogueError=false,movieDetails=null;
-    const source=existing||candidate;
+    let source=existing||candidate;
+    if(source.type==='tv'&&source.catalogueLookup){await hydrateOneExtra(source.id,true);source=db.items[source.id];if(!source||source.trashedAt)return notify('Title was removed or already exists. Refresh the library.');if(source.catalogueLookup)return notify('Episode catalogue not matched yet. Try again when online.');if(extraMetadataDirty){extraMetadataDirty=false;scheduleSync(0)}}
     if(source.type==='tv'&&source.source==='maze'){
       try{
         show=await getJSON('https://api.tvmaze.com/shows/'+encodeURIComponent(source.externalId)+'?embed=episodes');
@@ -415,7 +416,7 @@ function retrySync(){scheduleSync(retryDelay);retryDelay=Math.min(retryDelay*2,6
 function old_repaintRemote(){if(view==='library'||view==='history'||view==='statistics')render();else if(view==='notepad')renderNoteList();else updateSyncDisplay();if(activeId&&!db.items[activeId])closeModal();checkReleaseAlerts()}
 async function writeShared(id){const fs=cloud.fs,ref=fs.doc(cloud.f,SHARED_COLLECTION,id);const result=await fs.runTransaction(cloud.f,async tx=>{const snap=await tx.get(ref),remote=snap.exists()?snap.data():null,local=localRecord(id);if(local?.item?.recentSeedPending){if(remote)return remote;const item={...local.item,updatedAt:now()};delete item.recentSeedPending;const payload={item:JSON.parse(JSON.stringify(item)),deletedAt:null};tx.set(ref,payload);return payload}if(local&&recordTime(local)>recordTime(remote)){const payload=JSON.parse(JSON.stringify(local));tx.set(ref,payload);return payload}return remote});return result?mergeRecord(id,result.item,result.deletedAt):false}
 function watchShared(){if(unsub)return;const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION);unsub=fs.onSnapshot(col,{includeMetadataChanges:true},s=>{let changed=false;s.forEach(d=>{let x=d.data();changed=mergeRecord(d.id,x.item,x.deletedAt)||changed});if(s.metadata.fromCache)syncVerified=false;else{changed=reconcileRecentSeeds()||changed;if(!syncBusy&&!syncRequested&&!s.metadata.hasPendingWrites&&!syncError&&syncLast)syncVerified=true}if(changed){store();repaintRemote();queueCatalogue()}else updateSyncDisplay()},err=>{syncError=err.message;syncVerified=false;unsub=null;retrySync()})}
-async function syncNow(){if(navigator.onLine===false||syncBusy)return;if(!cloud){await initCloud();return}syncBusy=true;syncRequested=false;syncVerified=false;updateSyncDisplay();let changed=false,failed=false;try{const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION),snap=await fs.getDocsFromServer(col),remote=new Map();snap.forEach(d=>{const x=d.data();remote.set(d.id,x);changed=mergeRecord(d.id,x.item,x.deletedAt)||changed});changed=reconcileRecentSeeds()||changed;if(changed)store();const ids=[...new Set([...Object.keys(db.items),...Object.keys(db.deleted)])];for(const id of ids)if(db.items[id]?.recentSeedPending||recordTime(localRecord(id))>recordTime(remote.get(id)))changed=(await writeShared(id))||changed;if(changed)store();syncVerified=!syncRequested;syncLast=now();syncError='';retryDelay=2000;watchShared();confirmSaveReceipt();queueCatalogue();hydrateRecentMovies()}catch(e){failed=true;syncError=e.message||String(e);syncVerified=false;if(changed)store()}finally{syncBusy=false;if(changed)repaintRemote();if(failed)retrySync();else if(syncRequested)scheduleSync(0);else{updateSyncDisplay();automaticBackup()}}}
+async function syncNow(){if(navigator.onLine===false||syncBusy)return;if(!cloud){await initCloud();return}syncBusy=true;syncRequested=false;syncVerified=false;updateSyncDisplay();let changed=false,failed=false;try{const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION),snap=await fs.getDocsFromServer(col),remote=new Map();snap.forEach(d=>{const x=d.data();remote.set(d.id,x);changed=mergeRecord(d.id,x.item,x.deletedAt)||changed});changed=reconcileRecentSeeds()||changed;if(changed)store();const ids=[...new Set([...Object.keys(db.items),...Object.keys(db.deleted)])];for(const id of ids)if(db.items[id]?.recentSeedPending||recordTime(localRecord(id))>recordTime(remote.get(id)))changed=(await writeShared(id))||changed;if(changed)store();syncVerified=!syncRequested;syncLast=now();syncError='';retryDelay=2000;watchShared();confirmSaveReceipt();queueCatalogue();hydrateRecentMovies();hydrateExtraWatchlist()}catch(e){failed=true;syncError=e.message||String(e);syncVerified=false;if(changed)store()}finally{syncBusy=false;if(changed)repaintRemote();if(failed)retrySync();else if(syncRequested)scheduleSync(0);else{updateSyncDisplay();automaticBackup()}}}
 async function initCloud(){if(cloudStarting||cloud||navigator.onLine===false)return;cloudStarting=true;try{const base='https://www.gstatic.com/firebasejs/12.0.0/';const [app,fs]=await Promise.all([import(base+'firebase-app.js'),import(base+'firebase-firestore.js')]);const instance=app.getApps().find(a=>a.name==='watch-history-public')||app.initializeApp(config.firebase,'watch-history-public');cloud={fs,f:fs.getFirestore(instance)};scheduleSync(0)}catch(e){syncError=e.message;retrySync()}finally{cloudStarting=false;updateSyncDisplay()}}
 function pushRecord(id){scheduleSync();queueCatalogue()}
 window.addEventListener('online',()=>{scheduleSync(0);queueCatalogue(0)});
@@ -746,6 +747,7 @@ function renderLibrary(){
   if(summary){if(!prefs.summary)summary.hidden=true;else{const a=all(),n=a.filter(t=>{const i=info(t);return i.newSeason||i.newEpisodes}).length;const b=document.createElement('button');b.className='watching-shortcut '+(n?'has-releases ':'')+(filter==='new'?'summary-selected':'');b.onclick=()=>{collectionFilter='';query='';selectLibraryFilter('new')};b.innerHTML='<span class="watching-count">'+n+'</span><span class="watching-summary-text"><strong>New Releases</strong><span class="meta">Newly available episodes and seasons</span></span>';summary.appendChild(b);summary.style.gridTemplateColumns='repeat(3,minmax(0,1fr))'}}
   if(toolbar){const extra=document.createElement('div');extra.className='up-library-controls';extra.innerHTML='<label class="sr-only" for="layoutMode">Library layout</label><select id="layoutMode" onchange="setWorkspacePref(\'layout\',this.value)"><option value="compact">Compact cards</option><option value="poster">Poster grid</option><option value="list">List</option><option value="detail">Detailed cards</option></select><label class="up-size">Card size <input type="range" min="120" max="260" value="'+Number(prefs.size)+'" oninput="prefs.size=+this.value;applyWorkspacePrefs()" onchange="setWorkspacePref(\'size\',+this.value)"></label><select aria-label="Collection filter" onchange="collectionFilter=this.value;renderCards()"><option value="">All collections</option>'+collections().map(c=>'<option value="'+esc(c.id)+'" '+(collectionFilter===c.id?'selected':'')+'>'+esc(c.title)+'</option>').join('')+'</select><button onclick="go(\'collections\')">Collections</button>';toolbar.after(extra);$('layoutMode').value=prefs.layout}
   if($('libraryCatalogueType'))$('libraryCatalogueType').value=librarySearchKind;
+  if(filter==='Watchlist'&&!query.trim())$('cards')?.insertAdjacentHTML('beforebegin',extraWatchlistStatus());
   if(query.trim())queueSearch(query,librarySearchKind,true);else{cancelSearch();setLibrarySearchMode(false);renderCards()}
 }
 function renderCards(){
@@ -891,6 +893,113 @@ function hydrateRecentMovies(){
   if(!ids.length)return;
   recentMovieHydrationBusy=true;
   (async()=>{for(const id of ids){recentMovieHydrationTried.add(id);try{await Promise.race([enrichTitle(id),new Promise((_,reject)=>setTimeout(()=>reject(Error('Catalogue timeout')),12000))])}catch{}if(view==='library'&&!query.trim()&&!$('modal').open)renderCards()}})().finally(()=>{recentMovieHydrationBusy=false});
+}
+const EXTRA_WATCHLIST_PICKS=[["tv","Pluribus","2025"],["tv","Alien: Earth","2025"],["tv","Murderbot","2025"],["tv","Andor","2022"],["tv","Station Eleven","2021"],["tv","Outer Range","2022"],["tv","The Devil's Hour","2022"],["tv","Archive 81","2022"],["tv","Bodies","2023"],["tv","1899","2022"],["tv","The Lazarus Project","2022"],["tv","Constellation","2024"],["tv","The Silent Sea","2021"],["tv","Squid Game","2021"],["tv","All of Us Are Dead","2022"],["tv","Parasyte: The Grey","2024"],["tv","Gyeongseong Creature","2023"],["tv","Moving","2023"],["tv","A Shop for Killers","2024"],["tv","Black Knight","2023"],["tv","The 8 Show","2024"],["tv","The Night Agent","2023"],["tv","The Diplomat","2023"],["tv","Slow Horses","2022"],["tv","The Day of the Jackal","2024"],["tv","The Agency","2024"],["tv","The Terminal List","2022"],["tv","Reacher","2022"],["tv","Hijack","2023"],["tv","The Patient","2022"],["tv","Presumed Innocent","2024"],["tv","Black Bird","2022"],["tv","The Chestnut Man","2021"],["tv","The Fall of the House of Usher","2023"],["tv","Midnight Mass","2021"],["tv","The Watcher","2022"],["tv","Dune: Prophecy","2024"],["tv","The Penguin","2024"],["tv","The Gentlemen","2024"],["tv","The Tourist","2022"],["tv","The Crowded Room","2023"],["tv","Shining Girls","2022"],["tv","The Resort","2022"],["tv","Farzi","2023"],["tv","Kohrra","2023"],["tv","Kaala Paani","2023"],["tv","The Railway Men","2023"],["tv","The Freelancer","2023"],["tv","The Sandman","2022"],["tv","The Wheel of Time","2021"],["movie","Oppenheimer","2023"],["movie","Everything Everywhere All at Once","2022"],["movie","The Tomorrow War","2021"],["movie","The Adam Project","2022"],["movie","Free Guy","2021"],["movie","Finch","2021"],["movie","Oxygen","2021"],["movie","Stowaway","2021"],["movie","Reminiscence","2021"],["movie","Space Sweepers","2021"],["movie","The Wandering Earth II","2023"],["movie","The Moon","2023"],["movie","JUNG_E","2023"],["movie","Nope","2022"],["movie","No One Will Save You","2023"],["movie","A Quiet Place: Day One","2024"],["movie","The Substance","2024"],["movie","The Menu","2022"],["movie","Glass Onion: A Knives Out Mystery","2022"],["movie","Wake Up Dead Man: A Knives Out Mystery","2025"],["movie","The Batman","2022"],["movie","The Killer","2023"],["movie","The Gray Man","2022"],["movie","Guy Ritchie's The Covenant","2023"],["movie","Prey","2022"],["movie","Predator: Badlands","2025"],["movie","Kingdom of the Planet of the Apes","2024"],["movie","Godzilla Minus One","2023"],["movie","Furiosa: A Mad Max Saga","2024"],["movie","The Hunger Games: The Ballad of Songbirds & Snakes","2023"],["movie","Leave the World Behind","2023"],["movie","Knock at the Cabin","2023"],["movie","Civil War","2024"],["movie","Rebel Ridge","2024"],["movie","Carry-On","2024"],["movie","Mission: Impossible - The Final Reckoning","2025"],["movie","John Wick: Chapter 4","2023"],["movie","Sinners","2025"],["movie","Weapons","2025"],["movie","The Running Man","2025"],["movie","The Long Walk","2025"],["movie","Bugonia","2025"],["movie","Blink Twice","2024"],["movie","The Pale Blue Eye","2022"],["movie","Drishyam 2","2022"],["movie","Maharaja","2024"],["movie","Jawan","2023"],["movie","Article 370","2024"],["movie","Kalki 2898 AD","2024"],["movie","Jaane Jaan","2023"]];
+let extraHydrationBusy=false,extraMetadataDirty=false;const extraLookupAttempts=new Set(),extraLookupJobs=new Map();
+function extraWatchlistId(p){
+  // Deterministic ID, independent of device. Catalogue IDs are looked up, never guessed.
+  const slug=p[1].toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+  return 'watchpick-'+p[0]+'-'+p[2]+'-'+slug;
+}
+function installExtraWatchlist(){
+  const added=[];
+  for(const p of EXTRA_WATCHLIST_PICKS){
+    const [type,title,year]=p,id=extraWatchlistId(p);
+    if(Number(year)<=2020||db.items[id]||db.deleted[id]||suggestedExisting(p))continue;
+    db.items[id]={id,type,title,year,source:'manual',poster:'',aliases:[],genres:[],seasons:{},addedAt:now(),updatedAt:'2000-01-01T00:00:00.000Z',status:'watchlist',rating:'',notes:'',recentSeedPending:true,extraWatchlistBatch:'recent100-v37',catalogueLookup:true};
+    added.push(id);
+  }
+  if(added.length&&!store()){for(const id of added)delete db.items[id];return {ok:false,added:0,skipped:0}}
+  return {ok:true,added:added.length,skipped:EXTRA_WATCHLIST_PICKS.length-added.length};
+}
+function lookupName(s){return String(s||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'').trim()}
+function lookupExact(t,candidates,nameKeys,dateKey){
+  const target=lookupName(t.title),year=String(t.year||'');
+  return candidates.find(c=>nameKeys.some(k=>lookupName(c[k])===target)&&String(c[dateKey]||'').slice(0,4)===year)||null;
+}
+async function fetchExtraCatalogue(t){
+  // Abort stalled API requests without blocking the remaining watchlist.
+  const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),15000);
+  try{
+    if(t.type==='tv'){
+      const response=await getJSON('https://api.tvmaze.com/search/shows?q='+encodeURIComponent(t.title),{signal:ctl.signal});
+      const exact=lookupExact(t,(Array.isArray(response)?response:[]).map(x=>x.show).filter(Boolean),['name'],'premiered');
+      if(!exact)return null;
+      const full=await getJSON('https://api.tvmaze.com/shows/'+encodeURIComponent(exact.id)+'?embed=episodes',{signal:ctl.signal});
+      const list=full?._embedded?.episodes;
+      if(!Array.isArray(list)||Number(full.id)!==Number(exact.id))return null;
+      return {kind:'tv',data:full,episodes:list};
+    }
+    if(!movieCredential())return null;
+    const response=await movieSearch(t.title,1,ctl.signal);
+    const exact=lookupExact(t,response.results||[],['title','original_title'],'release_date');
+    if(!exact)return null;
+    let detail=null;
+    const k=movieCredential(),url='https://api.themoviedb.org/3/movie/'+encodeURIComponent(exact.id);
+    try{detail=k.length>40?await getJSON(url,{headers:{Authorization:'Bearer '+k},signal:ctl.signal}):await getJSON(url+'?api_key='+encodeURIComponent(k),{signal:ctl.signal})}catch{}
+    return {kind:'movie',data:exact,detail};
+  }finally{clearTimeout(timer)}
+}
+function attachExtraCatalogue(id,result){
+  const current=db.items[id];if(!current?.catalogueLookup||current.trashedAt||!result||result.kind!==current.type)return false;
+  const data=result.data,canonical=(current.type==='tv'?'maze-':'tmdb-movie-')+data.id;
+  // If a catalogue record already exists, leave it and the user's edits untouched.
+  const other=Object.values(db.items).find(x=>x.id!==id&&x.type===current.type&&(x.id===canonical||x.source===(current.type==='tv'?'maze':'tmdb')&&String(x.externalId)===String(data.id)||recentSeedMatches(current,x)));
+  if(other||db.deleted[canonical]){
+    if(!current.movieWatched&&!episodes(current).some(e=>e.watched)&&!current.notes&&!current.rating&&!current.pinned&&!collectionIds(current).length){
+      const previous=copyTitle(id),deleted=db.deleted[id];delete db.items[id];db.deleted[id]=now();
+      if(!store()){db.items[id]=previous;if(deleted)db.deleted[id]=deleted;else delete db.deleted[id];return false}
+      extraMetadataDirty=true;return true;
+    }
+    return false;
+  }
+  const t=copyTitle(id),meta=current.type==='tv'?mazeResult(data):movieResult(data);
+  Object.assign(t,{source:meta.source,externalId:meta.externalId,sourceUrl:meta.sourceUrl,poster:meta.poster||t.poster||'',aliases:[...new Set([...(t.aliases||[]),...(meta.aliases||[])])]});
+  if(t.type==='tv'){
+    // Manual episode IDs are not equivalent to provider IDs. Preserve any existing viewing data.
+    if(episodes(t).some(e=>e.watched))return false;
+    applyCatalogue(t,data,result.episodes,null,false);
+  }else{
+    const d=result.detail||{};
+    t.runtime=d.runtime||t.runtime||0;t.releaseDate=d.release_date||meta.releaseDate||'';
+    if(Array.isArray(d.genres))t.genres=d.genres.map(g=>g.name);
+    t.overview=d.overview||t.overview||'';
+  }
+  delete t.catalogueLookup;t.updatedAt=now();
+  db.items[id]=t;
+  if(!store()){db.items[id]=current;return false}
+  extraMetadataDirty=true;return true;
+}
+async function hydrateOneExtra(id,force=false){
+  if(extraLookupJobs.has(id))return extraLookupJobs.get(id);
+  const t=db.items[id];if(!t?.catalogueLookup||t.trashedAt||navigator.onLine===false||t.type==='movie'&&!movieCredential())return false;
+  if(!force&&extraLookupAttempts.has(id))return false;
+  extraLookupAttempts.add(id);
+  const job=(async()=>{try{const result=await fetchExtraCatalogue(t);return result?attachExtraCatalogue(id,result):false}catch{return false}finally{extraLookupJobs.delete(id)}})();
+  extraLookupJobs.set(id,job);return job;
+}
+async function hydrateExtraWatchlist(){
+  if(extraHydrationBusy||navigator.onLine===false||document.visibilityState==='hidden')return;
+  const ids=all().filter(t=>t.catalogueLookup&&!t.recentSeedPending&&!extraLookupAttempts.has(t.id)&&(t.type==='tv'||movieCredential())).map(t=>t.id);
+  if(!ids.length)return;
+  extraHydrationBusy=true;
+  try{
+    // Keep request rates modest. Persist each successful match, then sync in small groups.
+    for(let i=0;i<ids.length;i++){
+      if(navigator.onLine===false||document.visibilityState==='hidden')break;
+      await hydrateOneExtra(ids[i]);
+      if((i+1)%5===0){if(extraMetadataDirty){extraMetadataDirty=false;scheduleSync(500)}if(view==='library'&&!query.trim()&&!$('modal').open)renderLibrary()}
+      await new Promise(r=>setTimeout(r,350));
+    }
+  }finally{extraHydrationBusy=false;if(extraMetadataDirty){extraMetadataDirty=false;scheduleSync(0)}if(view==='library'&&!query.trim()&&!$('modal').open)renderLibrary()}
+}
+function retryExtraWatchlist(){
+  extraLookupAttempts.clear();hydrateExtraWatchlist();notify('Retrying unmatched catalogue details');
+}
+function extraWatchlistStatus(){
+  const pending=all().filter(t=>t.catalogueLookup&&t.extraWatchlistBatch==='recent100-v37').length;
+  if(!pending)return '';
+  return '<div class="notice extra-lookup-status"><span>'+pending+' imported title'+(pending===1?'':'s')+' awaiting catalogue details. Saved titles remain in your Watchlist.</span> <button class="ghost" onclick="retryExtraWatchlist()">Refresh catalogue details</button></div>';
 }
 function suggestedPanelHTML(){
   const groups=['tv','movie'].map(kind=>'<section><h3>'+(kind==='tv'?'TV Shows':'Movies')+'</h3><div class="suggested-watchlist-grid">'+WATCHLIST_PICKS.map((p,i)=>({p,i})).filter(({p})=>p[0]===kind).map(({p,i})=>{const existing=suggestedExisting(p);return '<label class="suggested-pick"><input type="checkbox" data-index="'+i+'" '+(existing?'disabled':'checked')+'><span><strong>'+esc(p[1])+' ('+esc(p[2])+')</strong><small>'+esc(existing?(existing.trashedAt?'In recycle bin — not changed':'Already in library — not changed'):p[3])+'</small></span></label>'}).join('')+'</div></section>').join('');
@@ -1099,4 +1208,4 @@ function initUpgrade(){
   automaticBackup();setInterval(updateWorkspaceSync,2000);
 }
 
-function boot(){try{initUpgrade();const launch=new URLSearchParams(location.search).get('watchlist');let receipt=null;if(launch==='suggested')view='recommend';else if(launch==='recent'){view='library';filter='Watchlist';receipt=installRecentWatchlist();try{const url=new URL(location.href);url.searchParams.delete('watchlist');history.replaceState(null,'',url.href)}catch{}}render();if(receipt)showRecentImportResult(receipt);checkReleaseAlerts();hydrateRecentMovies();}catch(e){console.error('Watch History startup:',e);window.showStartupError(e);return}if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline support:',e));initCloud();queueCatalogue();setInterval(()=>{queueCatalogue(0);if(view==='library'&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary();checkReleaseAlerts();automaticBackup()},60000);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
+function boot(){try{initUpgrade();const launch=new URLSearchParams(location.search).get('watchlist');let receipt=null;if(launch==='suggested')view='recommend';else if(launch==='recent'||launch==='recent100'){view='library';filter='Watchlist';receipt=launch==='recent100'?installExtraWatchlist():installRecentWatchlist();try{const url=new URL(location.href);url.searchParams.delete('watchlist');history.replaceState(null,'',url.href)}catch{}}render();if(receipt)showRecentImportResult(receipt);checkReleaseAlerts();hydrateRecentMovies();}catch(e){console.error('Watch History startup:',e);window.showStartupError(e);return}if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline support:',e));initCloud();queueCatalogue();setInterval(()=>{queueCatalogue(0);if(view==='library'&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary();checkReleaseAlerts();automaticBackup();hydrateExtraWatchlist()},60000);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
