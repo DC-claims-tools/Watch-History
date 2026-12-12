@@ -709,8 +709,80 @@ async function loadTitleExtras(id,button){
     root.innerHTML='<h3>Cast</h3><div class="up-cast">'+(cast.map(c=>'<div><strong>'+esc(c.name)+'</strong><div class="meta">'+esc(c.role||'')+'</div></div>').join('')||'<p class="muted">No cast information available.</p>')+'</div><h3>Trailers</h3>'+(videos.map(v=>'<p><a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v='+encodeURIComponent(v.key)+'">'+esc(v.name)+'</a></p>').join('')||'<p><a target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query='+encodeURIComponent(t.title+' official trailer')+'">Search YouTube for trailers</a></p>')+'<h3>Where to watch in Canada</h3><p>'+esc(providerNames.join(', ')||'No provider information available.')+'</p>'+(safeUrl(providers?.link)?'<a target="_blank" rel="noopener" href="'+esc(safeUrl(providers.link))+'">Check provider details</a>':'')+'<p class="notice">Streaming data from JustWatch via TMDB. Availability may change.</p>';
   }catch(e){if($('titleExtras')===root)root.textContent='Catalogue details unavailable. Check your connection and TMDB key.'}finally{button.disabled=false}
 }
+const WATCHLIST_PICKS=[["tv","Severance","2022","Hidden institutions and identity"],["tv","Paradise","2025","Underground society and conspiracy"],["tv","Fallout","2024","Bunkers and a post-apocalyptic world"],["tv","Dark","2017","A complex mystery and buried history"],["tv","Dark Matter","2024","Parallel lives and scientific mystery"],["tv","Foundation","2021","Power, civilization and the future"],["tv","The Expanse","2015","Political conflict and space mysteries"],["tv","Wayward Pines","2015","A town hiding a disturbing secret"],["tv","Counterpart","2017","Secret institutions and parallel worlds"],["tv","3 Body Problem","2024","Science and a civilization-scale mystery"],["movie","Snowpiercer","2013","A confined society with a rigid class system"],["movie","The Platform","2019","A vertical dystopia and social hierarchy"],["movie","Moon","2009","Isolation and a hidden truth"],["movie","Arrival","2016","First contact and a scientific mystery"],["movie","Ex Machina","2015","AI, manipulation and hidden motives"],["movie","Interstellar","2014","Humanity's survival and cosmic discovery"],["movie","Inception","2010","Layered realities and mysteries"],["movie","The Truman Show","1998","A carefully controlled reality"],["movie","10 Cloverfield Lane","2016","An underground shelter and uncertainty"],["movie","Dark City","1998","A mysterious world and concealed history"]];
+let suggestedImportBusy=false;
+function suggestedExisting(p){
+  const [kind,title,year]=p;
+  return Object.values(db.items).find(t=>t?.type===kind&&[t.title,...(Array.isArray(t.aliases)?t.aliases:[])].some(v=>norm(v)===norm(title))&&(!t.year||String(t.year)===year));
+}
+function suggestedPanelHTML(){
+  const groups=['tv','movie'].map(kind=>'<section><h3>'+(kind==='tv'?'TV Shows':'Movies')+'</h3><div class="suggested-watchlist-grid">'+WATCHLIST_PICKS.map((p,i)=>({p,i})).filter(({p})=>p[0]===kind).map(({p,i})=>{const existing=suggestedExisting(p);return '<label class="suggested-pick"><input type="checkbox" data-index="'+i+'" '+(existing?'disabled':'checked')+'><span><strong>'+esc(p[1])+' ('+esc(p[2])+')</strong><small>'+esc(existing?(existing.trashedAt?'In recycle bin — not changed':'Already in library — not changed'):p[3])+'</small></span></label>'}).join('')+'</div></section>').join('');
+  return '<div class="panel" id="suggestedWatchlist"><h2>Suggested watchlist</h2><p class="muted">Science-fiction mysteries, controlled societies and hidden histories. Select titles to add as unwatched. Existing titles and viewing progress are never replaced.</p><div class="suggested-watchlist-columns">'+groups+'</div><div class="row"><button class="primary" id="suggestedAdd" onclick="addSuggestedWatchlist(this)">Add selected to Watchlist</button><button class="ghost" onclick="go(\'library\');selectLibraryFilter(\'Watchlist\')">Open Watchlist</button></div><p id="suggestedStatus" class="notice" role="status" aria-live="polite"></p></div>';
+}
+async function resolveSuggestedTitle(p){
+  const [kind,title,year]=p;let t;
+  if(kind==='tv'){
+    const a=await getJSON('https://api.tvmaze.com/search/shows?q='+encodeURIComponent(title));
+    const exact=a.map(x=>x.show).find(x=>norm(x.name)===norm(title)&&String(x.premiered||'').slice(0,4)===year);
+    if(!exact)throw Error('Exact catalogue match unavailable');
+    t=mazeResult(exact);t.seasons={};await fetchSeasons(t);
+  }else{
+    if(!movieCredential())throw Error('TMDB key is not available');
+    const data=await movieSearch(title,1);
+    const exact=(data.results||[]).find(x=>[x.title,x.original_title].some(v=>norm(v)===norm(title))&&String(x.release_date||'').slice(0,4)===year);
+    if(!exact)throw Error('Exact catalogue match unavailable');
+    t=movieResult(exact);t.seasons={};
+    try{const d=await tget('/movie/'+encodeURIComponent(t.externalId));t.runtime=d.runtime||0;t.genres=(d.genres||[]).map(g=>g.name);t.releaseDate=d.release_date||t.releaseDate}catch{}
+  }
+  return {...t,addedAt:now(),updatedAt:now(),status:'watchlist',rating:'',notes:''};
+}
+async function addSuggestedWatchlist(button){
+  if(suggestedImportBusy)return;
+  const panel=$('suggestedWatchlist'),status=$('suggestedStatus');
+  const selected=[...panel.querySelectorAll('input:checked:not(:disabled)')].map(x=>WATCHLIST_PICKS[Number(x.dataset.index)]).filter(Boolean);
+  if(!selected.length){status.textContent='Select at least one new title.';return}
+  if(!cloud||navigator.onLine===false){status.textContent='Firebase is not connected yet. Try again once online.';return}
+  suggestedImportBusy=true;button.disabled=true;
+  let added=0,skipped=0,failed=[];
+  const say=s=>{if($('suggestedStatus')===status)status.textContent=s};
+  try{
+    say('Checking your online library before adding titles…');
+    const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION),snapshot=await fs.getDocsFromServer(col);
+    let changed=false;snapshot.forEach(d=>{const x=d.data();changed=mergeRecord(d.id,x.item,x.deletedAt)||changed});
+    if(changed&&!store())throw Error('Local storage unavailable');
+    for(const [i,p] of selected.entries()){
+      say('Checking '+(i+1)+' of '+selected.length+': '+p[1]+'…');
+      if(suggestedExisting(p)){skipped++;continue}
+      try{
+        const t=await resolveSuggestedTitle(p);
+        if(suggestedExisting(p)||db.items[t.id]||db.deleted[t.id]){skipped++;continue}
+        const ref=fs.doc(cloud.f,SHARED_COLLECTION,t.id);
+        const outcome=await fs.runTransaction(cloud.f,async tx=>{
+          const snap=await tx.get(ref);
+          if(snap.exists())return {created:false,record:snap.data()};
+          if(suggestedExisting(p)||db.items[t.id]||db.deleted[t.id])return {created:false,record:null};
+          const record={item:JSON.parse(JSON.stringify(t)),deletedAt:null};
+          tx.set(ref,record);return {created:true,record};
+        });
+        if(outcome.record)mergeRecord(t.id,outcome.record.item,outcome.record.deletedAt);
+        store();
+        if(outcome.created)added++;else skipped++;
+      }catch(e){failed.push(p[1]+': '+(e.message||'unavailable'))}
+      await new Promise(r=>setTimeout(r,250));
+    }
+    scheduleSync(0);
+    const msg=added+' added online · '+skipped+' already saved or previously removed · '+failed.length+' not added.';
+    if($('suggestedWatchlist')===panel){
+      panel.outerHTML=suggestedPanelHTML();
+      const out=$('suggestedStatus');out.textContent=msg+(failed.length?' '+failed.join('; '):'');
+    }
+    notify(msg);
+  }catch(e){say('Could not check your online library. No unsafe overwrite attempted. '+(e.message||''))}
+  finally{suggestedImportBusy=false;button.disabled=false}
+}
 function renderRecommendations(){
   $('main').innerHTML=renderPageHeader('','Recommendations','')+'<div class="panel"><h3>Based on your library</h3><p class="muted">Uses saved genres and recommendations from TMDB when available.</p><button class="primary" onclick="fetchRecommendations()">Find recommendations</button></div><div id="recommendResults"></div>';
+  $('main').insertAdjacentHTML('afterbegin',suggestedPanelHTML());
   const known=all().filter(t=>!info(t).started),g=computeViewingStats(viewingEvents()).genres,rank=t=>(t.genres||[]).reduce((n,x)=>n+(g[x]||0),0);
   $('recommendResults').innerHTML=known.length?'<h3>From your watchlist</h3><div class="up-title-grid compact">'+known.sort((a,b)=>rank(b)-rank(a)).slice(0,12).map(t=>titleCard(t)).join('')+'</div>':'<p class="muted">Save titles and viewing progress to build your recommendations.</p>';
 }
@@ -844,7 +916,7 @@ function repaintRemote(){
 function initUpgrade(){
   if(!Array.isArray(prefs.hiddenNav))prefs.hiddenNav=[];if(!Array.isArray(prefs.order))prefs.order=[];
   applyWorkspacePrefs();installNoteStyles();
-  const style=document.createElement('style');style.textContent=UPGRADE_CSS+APPEARANCE_CSS+"\n.media-board{display:grid;gap:16px;align-items:start;margin-top:16px;min-width:0}\n.media-board.two-media{grid-template-columns:repeat(2,minmax(0,1fr))}\n.media-board.one-media{grid-template-columns:minmax(0,1fr)}\n.media-board .media-section{min-width:0;margin:0;padding:13px;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel)}\n.media-board .media-section+.media-section{border-top:1px solid var(--line);padding:13px}\n.media-board .media-section-heading{align-items:center;padding-bottom:10px;border-bottom:1px solid var(--line)}\n.media-board .media-section-heading h2{font-size:21px;margin-bottom:3px}\n.media-board .media-add{font-size:12px;padding:7px 10px;white-space:nowrap}\n.media-board .media-featured h3{font-size:13px;color:var(--accent);margin-top:12px}\n.media-board .media-featured .up-title-grid{margin-top:8px}\n.media-board.two-media .up-title-grid.compact{grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr))}\n.media-board.two-media .up-title-grid.detail{grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr))}\n.media-board .media-empty{margin-bottom:0}\n@media(max-width:900px){.media-board.two-media{grid-template-columns:minmax(0,1fr)}}\n@media(max-width:720px){.media-board .media-section,.media-board .media-section+.media-section{padding:10px}.media-board .media-section-heading h2{font-size:18px}}\n"+"\n.media-switch{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0 8px}\n.media-tab{display:flex;align-items:center;justify-content:space-between;gap:6px;text-align:left;background:var(--panel);min-height:44px;padding:9px 13px}\n.media-tab strong{font-size:16px;font-variant-numeric:tabular-nums}\n.media-tab.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}\n.media-section{margin-top:20px}.media-section+.media-section{border-top:1px solid var(--line);padding-top:16px}\n.media-section-heading{display:flex;align-items:baseline;justify-content:space-between;gap:10px}.media-section-heading h2{font-size:20px;letter-spacing:-.3px}\n.media-empty{padding:16px;margin-top:9px}.media-empty button{margin-top:8px}\n@media(max-width:720px){.media-switch{gap:5px}.media-tab{font-size:12px;padding:8px;min-height:42px}.media-tab strong{font-size:14px}.media-section-heading h2{font-size:18px}}\n";document.head.appendChild(style);
+  const style=document.createElement('style');style.textContent=UPGRADE_CSS+APPEARANCE_CSS+".suggested-watchlist-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin:15px 0}.suggested-watchlist-grid{display:grid;gap:6px;margin-top:8px}.suggested-pick{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:8px;padding:9px;background:var(--bg);cursor:pointer}.suggested-pick input{width:18px;height:18px;flex:none;margin-top:3px;accent-color:var(--accent)}.suggested-pick small{display:block;line-height:1.4}.suggested-pick:has(input:disabled){opacity:.65}@media(max-width:720px){.suggested-watchlist-columns{grid-template-columns:1fr}}"+"\n.media-board{display:grid;gap:16px;align-items:start;margin-top:16px;min-width:0}\n.media-board.two-media{grid-template-columns:repeat(2,minmax(0,1fr))}\n.media-board.one-media{grid-template-columns:minmax(0,1fr)}\n.media-board .media-section{min-width:0;margin:0;padding:13px;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel)}\n.media-board .media-section+.media-section{border-top:1px solid var(--line);padding:13px}\n.media-board .media-section-heading{align-items:center;padding-bottom:10px;border-bottom:1px solid var(--line)}\n.media-board .media-section-heading h2{font-size:21px;margin-bottom:3px}\n.media-board .media-add{font-size:12px;padding:7px 10px;white-space:nowrap}\n.media-board .media-featured h3{font-size:13px;color:var(--accent);margin-top:12px}\n.media-board .media-featured .up-title-grid{margin-top:8px}\n.media-board.two-media .up-title-grid.compact{grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr))}\n.media-board.two-media .up-title-grid.detail{grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr))}\n.media-board .media-empty{margin-bottom:0}\n@media(max-width:900px){.media-board.two-media{grid-template-columns:minmax(0,1fr)}}\n@media(max-width:720px){.media-board .media-section,.media-board .media-section+.media-section{padding:10px}.media-board .media-section-heading h2{font-size:18px}}\n"+"\n.media-switch{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0 8px}\n.media-tab{display:flex;align-items:center;justify-content:space-between;gap:6px;text-align:left;background:var(--panel);min-height:44px;padding:9px 13px}\n.media-tab strong{font-size:16px;font-variant-numeric:tabular-nums}\n.media-tab.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}\n.media-section{margin-top:20px}.media-section+.media-section{border-top:1px solid var(--line);padding-top:16px}\n.media-section-heading{display:flex;align-items:baseline;justify-content:space-between;gap:10px}.media-section-heading h2{font-size:20px;letter-spacing:-.3px}\n.media-empty{padding:16px;margin-top:9px}.media-empty button{margin-top:8px}\n@media(max-width:720px){.media-switch{gap:5px}.media-tab{font-size:12px;padding:8px;min-height:42px}.media-tab strong{font-size:14px}.media-section-heading h2{font-size:18px}}\n";document.head.appendChild(style);
   const sync=document.createElement('span');sync.id='workspaceSync';sync.className='up-sync';sync.setAttribute('role','status');$('headerAction').before(sync);
   document.addEventListener('keydown',e=>{if(!e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||$('modal').open||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return;const map={l:'library',s:'discover',n:'notepad',c:'calendar',g:'global'};const k=e.key.toLowerCase();if(map[k]){e.preventDefault();go(map[k])}else if(k==='f'){e.preventDefault();fullscreenWorkspace()}});
   $('modal').addEventListener('cancel',e=>{if(noteSession){e.preventDefault();closeModal()}});
@@ -852,4 +924,4 @@ function initUpgrade(){
   automaticBackup();setInterval(updateWorkspaceSync,2000);
 }
 
-function boot(){try{initUpgrade();render();checkReleaseAlerts();}catch(e){console.error('Watch History startup:',e);window.showStartupError(e);return}if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline support:',e));initCloud();queueCatalogue();setInterval(()=>{queueCatalogue(0);if(view==='library'&&!$('modal').open&&document.activeElement?.id!=='librarySearch')renderLibrary();checkReleaseAlerts();automaticBackup()},60000);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
+function boot(){try{initUpgrade();if(new URLSearchParams(location.search).get('watchlist')==='suggested')view='recommend';render();checkReleaseAlerts();}catch(e){console.error('Watch History startup:',e);window.showStartupError(e);return}if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline support:',e));initCloud();queueCatalogue();setInterval(()=>{queueCatalogue(0);if(view==='library'&&!$('modal').open&&document.activeElement?.id!=='librarySearch')renderLibrary();checkReleaseAlerts();automaticBackup()},60000);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
