@@ -1,4 +1,4 @@
-const CACHE='watch-history-shell-v28';
+const CACHE='watch-history-shell-v29';
 const POSTERS='watch-history-posters-v1';
 const SHELL=['./','./index.html','./watch-app-v26.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 const POSTER_HOSTS=new Set(['image.tmdb.org','static.tvmaze.com','images.tvmaze.com']);
