@@ -884,7 +884,7 @@ function reconcileRecentSeeds(){
 }
 function showRecentImportResult(result){
   const el=document.createElement('div');el.className='panel';el.id='recentImportReceipt';
-  el.innerHTML='<strong>'+esc(result.ok?result.added+' new titles added to this device’s Watchlist':'Could not save the new titles locally')+'</strong><p class="muted">'+esc(result.ok?'All selections are from 2021 onward. Existing titles and viewing history were not replaced. Posters and episode details load as the catalogues respond; Firebase sync may still be pending.':'Local storage is unavailable. Existing records were not changed.')+'</p>';
+  el.innerHTML='<strong>'+esc(result.ok?result.added+' new titles added to this device’s Watchlist'+(Number.isInteger(result.skipped)?' · '+result.skipped+' already saved or previously removed':''):'Could not save the new titles locally')+'</strong><p class="muted">'+esc(result.ok?'All selections are from 2021 onward. Existing titles and viewing history were not replaced. Posters and episode details load as the catalogues respond; Firebase sync may still be pending.':'Local storage is unavailable. Existing records were not changed.')+'</p>';
   $('main').prepend(el);
 }
 function hydrateRecentMovies(){
@@ -915,7 +915,7 @@ function installExtraWatchlist(){
 function lookupName(s){return String(s||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'').trim()}
 function lookupExact(t,candidates,nameKeys,dateKey){
   const target=lookupName(t.title),year=String(t.year||'');
-  return candidates.find(c=>nameKeys.some(k=>lookupName(c[k])===target)&&String(c[dateKey]||'').slice(0,4)===year)||null;
+  const matches=candidates.filter(c=>nameKeys.some(k=>lookupName(c[k])===target)&&String(c[dateKey]||'').slice(0,4)===year);const unique=[...new Map(matches.map(c=>[String(c.id),c])).values()];return unique.length===1?unique[0]:null;
 }
 async function fetchExtraCatalogue(t){
   // Abort stalled API requests without blocking the remaining watchlist.
