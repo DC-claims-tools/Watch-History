@@ -20,6 +20,7 @@ function updateMovieCredentialStatus(){
 function refreshMovieCredential(previous){
   if(previous===movieCredential())return;
   searchCache.clear();
+  if(repairNeedsKey&&movieCredential()){repairNeedsKey=false;repairRan=false;}
   if((view==='discover'||view==='library')&&query.trim()&&$('results'))queueSearch(query,activeCatalogueKind(),true);
 }
 function saveSharedMovieCredential(){
@@ -863,7 +864,7 @@ function reconcileRecentSeeds(){
   let changed=false;
   for(const [id,t] of Object.entries(db.items)){
     if(!t?.recentSeedPending)continue;
-    if(t.extraWatchlistBatch==='recent100-v37'&&!pristineExtraSeed(t))continue;
+    if((t.extraWatchlistBatch==='recent100-v37'||t.recentSeedBatch==='2021-plus-v34')&&!disposableImportedTitle(t))continue;
     if(Object.values(db.items).some(x=>x.id!==id&&!x.recentSeedPending&&recentSeedMatches(t,x))){delete db.items[id];changed=true}
   }
   return changed;
@@ -968,7 +969,7 @@ function extraWatchlistStatus(){
 }
 const CATALOGUE_REPAIR_ID='settings-watchlist-catalogue-v39';
 const REPAIR_PICKS=[...EXTRA_WATCHLIST_PICKS,...WATCHLIST_PICKS.map(p=>p.slice(0,3))];
-let repairBusy=false,repairRan=false,repairStatus='';
+let repairBusy=false,repairRan=false,repairStatus='',repairPaused=false,repairNeedsKey=false;
 function disposableImportedTitle(t){
   return !!t&&['tv','movie'].includes(t.type)&&
     (t.extraWatchlistBatch==='recent100-v37'||t.recentSeedBatch==='2021-plus-v34')&&
@@ -1067,7 +1068,7 @@ async function searchCataloguePick(p){
   return t;
 }
 function savedRepairMatch(p,r){
-  return Object.values(db.items).find(t=>sameRepairPick(t,p)&&!r.cleaned[t.id]&&!disposableImportedTitle(t));
+  return Object.values(db.items).find(t=>sameRepairPick(t,p)&&!disposableImportedTitle(t));
 }
 async function commitRepairOutcome(index,candidate,unavailable=false){
   const fs=cloud.fs,col=SHARED_COLLECTION,ref=fs.doc(cloud.f,col,CATALOGUE_REPAIR_ID),p=REPAIR_PICKS[index];
@@ -1086,7 +1087,7 @@ async function commitRepairOutcome(index,candidate,unavailable=false){
       const allowedRemote=!remote||remote.item==null&&remote.deletedAt&&r.cleaned[candidate.id]===remote.deletedAt;
       if(local&&!disposableImportedTitle(local)){state=local.trashedAt?'removed':'existing';saved=remote;}
       else if(allowedLocal&&allowedRemote){
-        const item={...candidate,updatedAt:now()};saved={item,deletedAt:null};tx.set(candidateRef,saved);state='added';
+        const deletion=remote?.deletedAt||tomb||'';const stamp=now(),updatedAt=deletion&&stamp<=deletion?new Date(Date.parse(deletion)+1).toISOString():stamp;const item={...candidate,updatedAt};saved={item,deletedAt:null};tx.set(candidateRef,saved);state='added';
       }else if(remote?.item){state=remote.item.trashedAt?'removed':'existing';saved=remote}
     }
     const marker={...r,outcomes:{...r.outcomes,[index]:state},updatedAt:now()};
@@ -1100,6 +1101,7 @@ async function commitRepairOutcome(index,candidate,unavailable=false){
 async function runCatalogueRepair(retry=false){
   if(repairBusy||!cloud||!syncVerified||navigator.onLine===false||document.visibilityState==='hidden')return;
   if(!retry&&repairRan)return;
+  const previous=currentRepair();if(!retry&&previous&&previous.targets.every(i=>previous.outcomes[i]))return;
   repairBusy=true;repairRan=true;repairStatus='Checking your saved titles…';updateRepairPanel();
   try{
     let r=currentRepair()||await prepareCatalogueRepair();
@@ -1108,9 +1110,9 @@ async function runCatalogueRepair(retry=false){
     const todo=r.targets.filter(i=>!r.outcomes[i]||retry&&r.outcomes[i]==='unavailable');
     let checked=0,failures=0;
     for(const i of todo){
-      if(navigator.onLine===false||document.visibilityState==='hidden')break;
+      if(navigator.onLine===false||document.visibilityState==='hidden'){repairPaused=true;break}
       const p=REPAIR_PICKS[i];
-      if(p[0]==='movie'&&!movieCredential())continue;
+      if(p[0]==='movie'&&!movieCredential()){repairNeedsKey=true;continue;}
       repairStatus='Searching '+p[1]+' ('+(checked+1)+' / '+todo.length+')…';updateRepairPanel();
       try{
         if(savedRepairMatch(p,currentRepair()))await commitRepairOutcome(i,null);
@@ -1126,7 +1128,7 @@ async function runCatalogueRepair(retry=false){
     }
     repairStatus=failures?failures+' search or save request(s) failed. Use Retry to continue.':'No manual placeholder cards were added.';
   }catch(e){repairStatus='Import stopped: '+String(e.message||e).slice(0,180)}
-  finally{repairBusy=false;if(view==='library'&&!query.trim()&&!$('modal').open)renderLibrary();else updateRepairPanel();scheduleSync(0);queueCatalogue()}
+  finally{repairBusy=false;if(repairPaused){repairRan=false;repairPaused=false}if(view==='library'&&!query.trim()&&!$('modal').open)renderLibrary();else updateRepairPanel();scheduleSync(0);queueCatalogue()}
 }
 function retryCatalogueRepair(){
   repairRan=false;if(!cloud||!syncVerified){repairStatus='Connecting to Firebase…';updateRepairPanel();scheduleSync(0);return}
@@ -1325,4 +1327,4 @@ function initUpgrade(){
   automaticBackup();setInterval(updateWorkspaceSync,2000);
 }
 
-function boot(){try{initUpgrade();const launch=new URLSearchParams(location.search).get('watchlist');let receipt=null;if(launch==='suggested')view='recommend';else if(['recent','recent100','watchlist'].includes(launch)||!currentRepair())filter='Watchlist';if(launch==='recent'||launch==='recent100'||launch==='watchlist'){try{const url=new URL(location.href);url.searchParams.delete('watchlist');history.replaceState(null,'',url.href)}catch{}}render();checkReleaseAlerts();}catch(e){console.error('Watch History startup:',e);window.showStartupError(e);return}if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline support:',e));initCloud();queueCatalogue();setInterval(()=>{queueCatalogue(0);if(view==='library'&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary();checkReleaseAlerts();automaticBackup();runCatalogueRepair()},60000);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
+function boot(){try{initUpgrade();const launch=new URLSearchParams(location.search).get('watchlist');if(launch==='suggested')view='recommend';else if(['recent','recent100','watchlist'].includes(launch)||!currentRepair())filter='Watchlist';if(launch==='recent'||launch==='recent100'||launch==='watchlist'){try{const url=new URL(location.href);url.searchParams.delete('watchlist');history.replaceState(null,'',url.href)}catch{}}render();checkReleaseAlerts();}catch(e){console.error('Watch History startup:',e);window.showStartupError(e);return}if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline support:',e));initCloud();queueCatalogue();setInterval(()=>{queueCatalogue(0);if(view==='library'&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary();checkReleaseAlerts();automaticBackup();runCatalogueRepair()},60000);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
