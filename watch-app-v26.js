@@ -37,7 +37,7 @@ function saveSharedMovieCredential(){
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const safeUrl=v=>{try{let u=new URL(v);return u.protocol==='https:'?u.href:''}catch{return ''}};
 const now=()=>new Date().toISOString(),uid=()=>globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2), norm=v=>String(v||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
 const localDT=(v=new Date())=>{let d=new Date(v);return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16)};const dateText=v=>v?new Date(v).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'Date unknown';
-const all=()=>Object.values(db.items).filter(t=>!t.trashedAt&&(t.type==='tv'||t.type==='movie'));const allNotes=()=>Object.values(db.items).filter(t=>!t.trashedAt&&t.type==='note');const episodes=t=>Object.values(t.seasons||{}).flatMap(s=>s.episodes||[]);
+const all=()=>Object.values(db.items).filter(t=>!t.trashedAt&&(t.type==='tv'||t.type==='movie')&&!disposableImportedTitle(t));const allNotes=()=>Object.values(db.items).filter(t=>!t.trashedAt&&t.type==='note');const episodes=t=>Object.values(t.seasons||{}).flatMap(s=>s.episodes||[]);
 const today=()=>localDT().slice(0,10);const available=e=>e.watched||(!e.releaseUnknown&&(!e.airdate||e.airdate<=today()));
 function releaseInfo(t){const list=episodes(t),watched=list.filter(e=>e.watched),released=list.filter(available),unwatched=released.filter(e=>!e.watched),latestSeason=Math.max(0,...watched.map(e=>e.season)),newIds=new Set(t.newEpisodeIds||[]),newSeasons=new Set(t.newSeasonNumbers||[]);const active=watched.length>0&&!['paused','dropped'].includes(t.status),nextSeason=active?Object.values(t.seasons||{}).filter(s=>s.number>latestSeason&&s.episodes.some(e=>available(e)&&!e.watched)&&list.filter(e=>e.season<s.number&&available(e)).every(e=>e.watched)).sort((a,b)=>a.number-b.number)[0]:null;const futureEpisodes=list.filter(e=>!available(e)&&e.airdate).sort((a,b)=>a.airdate.localeCompare(b.airdate));const premieres={...(t.seasonPremieres||{})};for(const e of list){if(e.airdate&&(!premieres[e.season]||e.airdate<premieres[e.season]))premieres[e.season]=e.airdate}const futurePremieres=Object.entries(premieres).filter(([n,d])=>typeof d==='string'&&d>today()).sort((a,b)=>a[1].localeCompare(b[1]));const lastWatched=watched.map(e=>e.watched?.at).filter(Boolean).sort().at(-1);const newEpisodes=active?unwatched.filter(e=>newIds.has(e.id)||newSeasons.has(e.season)||e.season===nextSeason?.number||(e.airdate&&lastWatched&&e.airdate>=lastWatched.slice(0,10))):[];return {newSeason:nextSeason?.number||null,newEpisodes:newEpisodes.length,newReleaseIds:newEpisodes.map(e=>e.id),nextPremiere:futurePremieres[0]||null,nextEpisode:futureEpisodes[0]||null}}
 function info(t){let ep=episodes(t),watched=ep.filter(e=>e.watched),a=ep.filter(available),wa=a.filter(e=>e.watched),seasons=Object.values(t.seasons||{}),complete=seasons.filter(s=>s.episodes.length&&s.episodes.every(e=>e.watched)).length;let started=t.type==='movie'?!!t.movieWatched:watched.length>0;let allKnown=ep.length>0&&watched.length===ep.length,release=t.type==='tv'?releaseInfo(t):{};let ended=/^(ended|cancelled|canceled)$/i.test(t.catalogStatus||'');let done=t.type==='movie'?!!t.movieWatched:allKnown&&(t.source!=='maze'||ended)&&!release.nextPremiere;let next=ep.filter(e=>available(e)&&!e.watched).sort((a,b)=>a.season-b.season||a.number-b.number)[0];let status=done?'Completed':t.status==='dropped'?'Dropped':t.status==='paused'?'On hold':started?(next?'Watching':'Watched'):'Watchlist';let dates=[t.movieWatched?.at,...watched.map(e=>e.watched.at)].filter(Boolean).sort();return{total:ep.length,watched:watched.length,complete,seasons:seasons.length,status,next,last:dates.at(-1),started,done,upcoming:ep.filter(e=>!available(e)).length,...release}}
@@ -245,8 +245,8 @@ const CATALOGUE_CHECKS='watch-history-catalogue-checks-v1',CATALOGUE_INTERVAL=60
 let catalogueChecks={},catalogueBusy=false,catalogueTimer=null;const refreshingTitles=new Set();try{catalogueChecks=JSON.parse(localStorage.getItem(CATALOGUE_CHECKS)||'{}')||{}}catch(e){}
 function rememberCatalogue(id,delay=CATALOGUE_INTERVAL){catalogueChecks[id]=Date.now()+delay;try{localStorage.setItem(CATALOGUE_CHECKS,JSON.stringify(catalogueChecks))}catch(e){}}
 function queueCatalogue(delay=1200){if(catalogueTimer!==null||catalogueBusy||navigator.onLine===false||document.visibilityState==='hidden')return;catalogueTimer=setTimeout(()=>{catalogueTimer=null;refreshCatalogue()},delay)}
-async function updateCatalogue(id,force=false){if(refreshingTitles.has(id)||navigator.onLine===false)return false;const original=db.items[id];if(!original||original.source!=='maze'||!original.externalId||(!force&&catalogueChecks[id]>Date.now()))return false;refreshingTitles.add(id);try{const base='https://api.tvmaze.com/shows/'+encodeURIComponent(original.externalId),show=await getJSON(base+'?embed=episodes'),list=show?._embedded?.episodes;if(!Array.isArray(list))throw Error('Episode list unavailable');let premieres=null;try{let seasons=await getJSON(base+'/seasons');if(Array.isArray(seasons))premieres=Object.fromEntries(seasons.filter(s=>Number.isInteger(s.number)&&s.premiereDate).map(s=>[s.number,s.premiereDate]))}catch(e){/* episode dates remain available if season endpoint fails */}const latest=db.items[id];if(!latest||latest.externalId!==original.externalId)return false;if(!list.length&&episodes(latest).length)throw Error('Empty catalogue, keeping existing episodes');const next=copyTitle(id);applyCatalogue(next,show,list,premieres,true);if(JSON.stringify(next)!==JSON.stringify(latest)){next.updatedAt=now();db.items[id]=next;if(!store()){db.items[id]=latest;throw Error('Unable to save catalogue')}pushRecord(id);if(view==='library'&&$('cards')&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary()}rememberCatalogue(id);checkReleaseAlerts();return true}catch(e){rememberCatalogue(id,/429/.test(e.message)?60000:5*60000);return false}finally{refreshingTitles.delete(id)}}
-async function refreshCatalogue(){if(catalogueBusy||navigator.onLine===false||document.visibilityState==='hidden')return;catalogueBusy=true;try{const ids=all().filter(t=>t.source==='maze'&&(!catalogueChecks[t.id]||catalogueChecks[t.id]<=Date.now())).map(t=>t.id);for(const id of ids){if(navigator.onLine===false||document.visibilityState==='hidden')break;await updateCatalogue(id);await new Promise(resolve=>setTimeout(resolve,1200))}}finally{catalogueBusy=false}}
+async function updateCatalogue(id,force=false){if(refreshingTitles.has(id)||navigator.onLine===false)return false;const original=db.items[id];if(!original||disposableImportedTitle(original)||original.source!=='maze'||!original.externalId||(!force&&catalogueChecks[id]>Date.now()))return false;refreshingTitles.add(id);try{const base='https://api.tvmaze.com/shows/'+encodeURIComponent(original.externalId),show=await getJSON(base+'?embed=episodes'),list=show?._embedded?.episodes;if(!Array.isArray(list))throw Error('Episode list unavailable');let premieres=null;try{let seasons=await getJSON(base+'/seasons');if(Array.isArray(seasons))premieres=Object.fromEntries(seasons.filter(s=>Number.isInteger(s.number)&&s.premiereDate).map(s=>[s.number,s.premiereDate]))}catch(e){/* episode dates remain available if season endpoint fails */}const latest=db.items[id];if(!latest||latest.externalId!==original.externalId)return false;if(!list.length&&episodes(latest).length)throw Error('Empty catalogue, keeping existing episodes');const next=copyTitle(id);applyCatalogue(next,show,list,premieres,true);if(JSON.stringify(next)!==JSON.stringify(latest)){next.updatedAt=now();db.items[id]=next;if(!store()){db.items[id]=latest;throw Error('Unable to save catalogue')}pushRecord(id);if(view==='library'&&$('cards')&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary()}rememberCatalogue(id);checkReleaseAlerts();return true}catch(e){rememberCatalogue(id,/429/.test(e.message)?60000:5*60000);return false}finally{refreshingTitles.delete(id)}}
+async function refreshCatalogue(){if(catalogueBusy||repairBusy||navigator.onLine===false||document.visibilityState==='hidden')return;catalogueBusy=true;try{const ids=all().filter(t=>t.source==='maze'&&!disposableImportedTitle(t)&&(!catalogueChecks[t.id]||catalogueChecks[t.id]<=Date.now())).map(t=>t.id);for(const id of ids){if(repairBusy||navigator.onLine===false||document.visibilityState==='hidden')break;await updateCatalogue(id);await new Promise(resolve=>setTimeout(resolve,1200))}}finally{catalogueBusy=false}}
 
 function modal(title,html){$('modalTitle').textContent=title;$('modalBody').innerHTML=html;if(!$('modal').open)$('modal').showModal()}
 function old_closeModal(){addingTitleId=null;activeId=null;const dialog=$('modal');if(dialog.open)dialog.close();$('modalBody').innerHTML='';$('modalNotice')?.classList.add('hidden')};$('modal').addEventListener('close',()=>{if(!$('modal').open){activeId=null;addingTitleId=null}});
@@ -404,7 +404,7 @@ function persistNote(id,title,text,categoryId,previous,deleted){
 function old_deleteNote(id){const previous=db.items[id];if(previous?.type!=='note'||!confirm('Delete this note from all devices?'))return;const deleted=db.deleted[id];delete db.items[id];db.deleted[id]=now();if(!store()){db.items[id]=previous;if(deleted)db.deleted[id]=deleted;else delete db.deleted[id];return}closeModal();pushRecord(id);render();notify('Note deleted')}
 function old_renderSettings(){$('main').innerHTML=renderPageHeader('Preferences','Settings','Manage your library and backups.')+`<div id="settingsSync">${syncPanel()}</div><div class="panel"><h3>Library access</h3><p class="muted">Your library is public. Anyone with access can view or change its records. Avoid private notes and keep backups.</p></div><div class="panel"><h3>Movie catalogue</h3><p class="muted">Save a TMDB API key or read access token once to enable movie search on every device. The key will be publicly readable in Firebase.</p><div class="field"><label for="tmdbKey">TMDB credential</label><input id="tmdbKey" type="password" value="${esc(db.items[TMDB_SHARED_ID]?.credential?'':movieCredential())}" placeholder="Paste TMDB key or read access token" autocomplete="off"></div><button class="primary" onclick="saveSharedMovieCredential()">Save key for all devices</button><p class="notice" id="tmdbSharedStatus" role="status"></p><p class="notice">This product uses the TMDB API but is not endorsed or certified by TMDB. TV metadata provided by <a href="https://www.tvmaze.com/" target="_blank" rel="noopener">TVmaze</a> (CC BY-SA).</p></div><div class="panel"><h3>Backup and restore</h3><p class="muted">Download your complete library, including season progress, timestamps and Notepad entries. Import merges records by title ID and latest modification.</p><div class="settingbuttons"><button class="primary" onclick="exportData()">Export JSON</button><button onclick="$('fileInput').click()">Import JSON</button></div></div><div class="panel"><h3>Install on your phone</h3><p class="muted">Open the hosted website in Chrome and use Add to Home screen or Install app.</p><button onclick="installApp()">Install app</button></div>`;updateMovieCredentialStatus()}
 function saveConfig(){try{localStorage.setItem(CONFIG,JSON.stringify(config));return true}catch(e){notify('Settings could not be saved on this device');return false}}function exportData(){let a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify({version:1,...db,items:Object.fromEntries(Object.entries(db.items).filter(([id])=>id!==TMDB_SHARED_ID)),deleted:Object.fromEntries(Object.entries(db.deleted).filter(([id])=>id!==TMDB_SHARED_ID))},null,2)],{type:'application/json'}));a.href=url;a.download='watch-history-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
-function validRecord(t,id){if(id===EXTRA_IMPORT_ID)return t?.id===id&&t.type==='watchlist-import'&&t.title==='Recent 100-title watchlist import'&&t.batch==='recent100-v37'&&typeof t.updatedAt==='string';if(t?.type==='collection')return t.id===id&&/^collection-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.length>0&&t.title.length<=80&&typeof t.updatedAt==='string';if(id===TMDB_SHARED_ID)return t?.id===id&&t.type==='catalogue-config'&&t.title==='Shared movie catalogue settings'&&typeof t.credential==='string'&&t.credential.length>0&&t.credential.length<=2048&&/^(?:[a-fA-F0-9]{32}|[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.test(t.credential)&&typeof t.updatedAt==='string';if(t?.type==='note-category')return t.id===id&&/^note-category-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.trim().length>0&&t.title.length<=80&&typeof t.updatedAt==='string';if(t?.type==='note')return t.id===id&&/^note-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.length<=200&&typeof t.text==='string'&&t.text.length<=100000&&typeof t.updatedAt==='string';return t&&t.id===id&&/^[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&['tv','movie'].includes(t.type)&&t.seasons&&typeof t.seasons==='object'&&Object.values(t.seasons).every(s=>Number.isInteger(s.number)&&Array.isArray(s.episodes)&&s.episodes.every(e=>typeof e.id==='string'&&/^[a-zA-Z0-9_-]+$/.test(e.id)&&Number.isInteger(e.number)&&Number.isInteger(e.season)))}
+function validRecord(t,id){if(id===CATALOGUE_REPAIR_ID)return repairRecordValid(t,id);if(id===EXTRA_IMPORT_ID)return t?.id===id&&t.type==='watchlist-import'&&t.title==='Recent 100-title watchlist import'&&t.batch==='recent100-v37'&&typeof t.updatedAt==='string';if(t?.type==='collection')return t.id===id&&/^collection-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.length>0&&t.title.length<=80&&typeof t.updatedAt==='string';if(id===TMDB_SHARED_ID)return t?.id===id&&t.type==='catalogue-config'&&t.title==='Shared movie catalogue settings'&&typeof t.credential==='string'&&t.credential.length>0&&t.credential.length<=2048&&/^(?:[a-fA-F0-9]{32}|[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.test(t.credential)&&typeof t.updatedAt==='string';if(t?.type==='note-category')return t.id===id&&/^note-category-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.trim().length>0&&t.title.length<=80&&typeof t.updatedAt==='string';if(t?.type==='note')return t.id===id&&/^note-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.length<=200&&typeof t.text==='string'&&t.text.length<=100000&&typeof t.updatedAt==='string';return t&&t.id===id&&/^[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&['tv','movie'].includes(t.type)&&t.seasons&&typeof t.seasons==='object'&&Object.values(t.seasons).every(s=>Number.isInteger(s.number)&&Array.isArray(s.episodes)&&s.episodes.every(e=>typeof e.id==='string'&&/^[a-zA-Z0-9_-]+$/.test(e.id)&&Number.isInteger(e.number)&&Number.isInteger(e.season)))}
 function mergeRecord(id,t,deleted){const oldKey=id===TMDB_SHARED_ID?movieCredential():null;const pending=db.items[id]?.recentSeedPending;if(pending){if(deleted){delete db.items[id];db.deleted[id]=deleted;return true}if(t&&!t.recentSeedPending&&validRecord(t,id)){db.items[id]=t;delete db.deleted[id];return true}}let local=db.items[id]?.updatedAt||db.deleted[id]||'',remote=deleted||t?.updatedAt||'';if(remote>local){if(deleted){delete db.items[id];db.deleted[id]=deleted}else if(validRecord(t,id)){db.items[id]=t;delete db.deleted[id]}else return false;if(id===TMDB_SHARED_ID)refreshMovieCredential(oldKey);return true}return false}
 $('fileInput').onchange=async e=>{try{let f=e.target.files[0];if(!f)return;let obj=JSON.parse(await f.text());if(obj.version!==1||!obj.items||typeof obj.items!=='object')throw Error('Invalid backup');if(!confirm('Merge this backup into your library?'))return;for(let [id,t] of Object.entries(obj.items))if(id!==TMDB_SHARED_ID&&validRecord(t,id)&&mergeRecord(id,t,null))pushRecord(id);for(let [id,d] of Object.entries(obj.deleted||{}))if(id!==TMDB_SHARED_ID&&typeof d==='string'&&/^[a-zA-Z0-9_-]+$/.test(id)&&mergeRecord(id,null,d))pushRecord(id);store();render();notify('Backup merged')}catch(err){notify('Could not import this backup')}finally{e.target.value=''}};
 const SHARED_COLLECTION='publicWatchHistory';
@@ -416,7 +416,7 @@ function retrySync(){scheduleSync(retryDelay);retryDelay=Math.min(retryDelay*2,6
 function old_repaintRemote(){if(view==='library'||view==='history'||view==='statistics')render();else if(view==='notepad')renderNoteList();else updateSyncDisplay();if(activeId&&!db.items[activeId])closeModal();checkReleaseAlerts()}
 async function writeShared(id){const fs=cloud.fs,ref=fs.doc(cloud.f,SHARED_COLLECTION,id);const result=await fs.runTransaction(cloud.f,async tx=>{const snap=await tx.get(ref),remote=snap.exists()?snap.data():null,local=localRecord(id);if(local?.item?.recentSeedPending){if(remote)return remote;const item={...local.item,updatedAt:now()};delete item.recentSeedPending;const payload={item:JSON.parse(JSON.stringify(item)),deletedAt:null};tx.set(ref,payload);return payload}if(local&&recordTime(local)>recordTime(remote)){const payload=JSON.parse(JSON.stringify(local));tx.set(ref,payload);return payload}return remote});return result?mergeRecord(id,result.item,result.deletedAt):false}
 function watchShared(){if(unsub)return;const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION);unsub=fs.onSnapshot(col,{includeMetadataChanges:true},s=>{let changed=false;s.forEach(d=>{let x=d.data();changed=mergeRecord(d.id,x.item,x.deletedAt)||changed});if(s.metadata.fromCache)syncVerified=false;else{changed=reconcileRecentSeeds()||changed;if(!syncBusy&&!syncRequested&&!s.metadata.hasPendingWrites&&!syncError&&syncLast)syncVerified=true}if(changed){store();repaintRemote();queueCatalogue()}else updateSyncDisplay()},err=>{syncError=err.message;syncVerified=false;unsub=null;retrySync()})}
-async function syncNow(){if(navigator.onLine===false||syncBusy)return;if(!cloud){await initCloud();return}syncBusy=true;syncRequested=false;syncVerified=false;updateSyncDisplay();let changed=false,failed=false;try{const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION),snap=await fs.getDocsFromServer(col),remote=new Map();snap.forEach(d=>{const x=d.data();remote.set(d.id,x);changed=mergeRecord(d.id,x.item,x.deletedAt)||changed});changed=reconcileCompletedExtraImport(remote)||changed;changed=reconcileRecentSeeds()||changed;if(!extraImportComplete()&&!db.extraImportReceipt){const staged=stageExtraWatchlistOnce();if(staged?.ok)changed=true}if(changed&&!store())throw Error('Unable to save imported library locally');const ids=[...new Set([...Object.keys(db.items),...Object.keys(db.deleted)])];for(const id of ids)if(db.items[id]?.recentSeedPending||recordTime(localRecord(id))>recordTime(remote.get(id)))changed=(await writeShared(id))||changed;changed=(await finalizeExtraWatchlistImport())||changed;if(changed&&!store())throw Error('Unable to save import confirmation locally');syncVerified=!syncRequested;syncLast=now();syncError='';retryDelay=2000;watchShared();confirmSaveReceipt();queueCatalogue();hydrateRecentMovies();hydrateExtraWatchlist()}catch(e){failed=true;syncError=e.message||String(e);syncVerified=false;if(changed)store()}finally{syncBusy=false;if(changed)repaintRemote();if(failed)retrySync();else if(syncRequested)scheduleSync(0);else{updateSyncDisplay();automaticBackup()}}}
+async function syncNow(){if(navigator.onLine===false||syncBusy)return;if(!cloud){await initCloud();return}syncBusy=true;syncRequested=false;syncVerified=false;updateSyncDisplay();let changed=false,failed=false;try{const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION),snap=await fs.getDocsFromServer(col),remote=new Map();snap.forEach(d=>{const x=d.data();remote.set(d.id,x);changed=mergeRecord(d.id,x.item,x.deletedAt)||changed});changed=reconcileRecentSeeds()||changed;if(changed&&!store())throw Error('Unable to save imported library locally');const ids=[...new Set([...Object.keys(db.items),...Object.keys(db.deleted)])];for(const id of ids)if(!disposableImportedTitle(db.items[id])&&(db.items[id]?.recentSeedPending||recordTime(localRecord(id))>recordTime(remote.get(id))))changed=(await writeShared(id))||changed;if(changed&&!store())throw Error('Unable to save import confirmation locally');syncVerified=!syncRequested;syncLast=now();syncError='';retryDelay=2000;watchShared();confirmSaveReceipt();queueCatalogue()}catch(e){failed=true;syncError=e.message||String(e);syncVerified=false;if(changed)store()}finally{syncBusy=false;if(changed)repaintRemote();if(failed)retrySync();else if(syncRequested)scheduleSync(0);else{updateSyncDisplay();automaticBackup();runCatalogueRepair()}}}
 async function initCloud(){if(cloudStarting||cloud||navigator.onLine===false)return;cloudStarting=true;try{const base='https://www.gstatic.com/firebasejs/12.0.0/';const [app,fs]=await Promise.all([import(base+'firebase-app.js'),import(base+'firebase-firestore.js')]);const instance=app.getApps().find(a=>a.name==='watch-history-public')||app.initializeApp(config.firebase,'watch-history-public');cloud={fs,f:fs.getFirestore(instance)};scheduleSync(0)}catch(e){syncError=e.message;retrySync()}finally{cloudStarting=false;updateSyncDisplay()}}
 function pushRecord(id){scheduleSync();queueCatalogue()}
 window.addEventListener('online',()=>{scheduleSync(0);queueCatalogue(0)});
@@ -747,7 +747,7 @@ function renderLibrary(){
   if(summary){if(!prefs.summary)summary.hidden=true;else{const a=all(),n=a.filter(t=>{const i=info(t);return i.newSeason||i.newEpisodes}).length;const b=document.createElement('button');b.className='watching-shortcut '+(n?'has-releases ':'')+(filter==='new'?'summary-selected':'');b.onclick=()=>{collectionFilter='';query='';selectLibraryFilter('new')};b.innerHTML='<span class="watching-count">'+n+'</span><span class="watching-summary-text"><strong>New Releases</strong><span class="meta">Newly available episodes and seasons</span></span>';summary.appendChild(b);summary.style.gridTemplateColumns='repeat(3,minmax(0,1fr))'}}
   if(toolbar){const extra=document.createElement('div');extra.className='up-library-controls';extra.innerHTML='<label class="sr-only" for="layoutMode">Library layout</label><select id="layoutMode" onchange="setWorkspacePref(\'layout\',this.value)"><option value="compact">Compact cards</option><option value="poster">Poster grid</option><option value="list">List</option><option value="detail">Detailed cards</option></select><label class="up-size">Card size <input type="range" min="120" max="260" value="'+Number(prefs.size)+'" oninput="prefs.size=+this.value;applyWorkspacePrefs()" onchange="setWorkspacePref(\'size\',+this.value)"></label><select aria-label="Collection filter" onchange="collectionFilter=this.value;renderCards()"><option value="">All collections</option>'+collections().map(c=>'<option value="'+esc(c.id)+'" '+(collectionFilter===c.id?'selected':'')+'>'+esc(c.title)+'</option>').join('')+'</select><button onclick="go(\'collections\')">Collections</button>';toolbar.after(extra);$('layoutMode').value=prefs.layout}
   if($('libraryCatalogueType'))$('libraryCatalogueType').value=librarySearchKind;
-  if(!query.trim()&&(filter==='Watchlist'||!extraImportComplete()||db.extraImportReceipt&&Date.now()-Date.parse(db.extraImportReceipt.at)<86400000))$('cards')?.insertAdjacentHTML('beforebegin',extraImportPanel()+(filter==='Watchlist'?extraWatchlistStatus():''));
+  if(!query.trim()&&(filter==='Watchlist'||!currentRepair()||repairBusy))$('cards')?.insertAdjacentHTML('beforebegin',repairPanelHTML());
   if(query.trim())queueSearch(query,librarySearchKind,true);else{cancelSearch();setLibrarySearchMode(false);renderCards()}
 }
 function renderCards(){
@@ -859,21 +859,6 @@ function recentSeedMatches(a,b){
   const bb=[b.title,...(Array.isArray(b.aliases)?b.aliases:[])].map(norm).filter(Boolean);
   return aa.some(x=>bb.includes(x));
 }
-function installRecentWatchlist(){
-  const added=[],prior={};
-  for(const p of WATCHLIST_PICKS){
-    const [type,title,year,reason,externalId]=p,id=recentSeedId(p);
-    if(Number(year)<=2020||db.items[id]||db.deleted[id]||suggestedExisting(p))continue;
-    prior[id]=db.items[id];const source=type==='tv'?'maze':'tmdb';
-    db.items[id]={id,type,title,year,source,externalId,sourceUrl:type==='tv'?'https://www.tvmaze.com/shows/'+externalId:'https://www.themoviedb.org/movie/'+externalId,poster:'',aliases:[],genres:[],seasons:{},addedAt:now(),updatedAt:'2000-01-01T00:00:00.000Z',status:'watchlist',rating:'',notes:'',recentSeedPending:true,recentSeedBatch:'2021-plus-v34'};
-    added.push(id);
-  }
-  if(added.length&&!store()){
-    for(const id of added){if(prior[id])db.items[id]=prior[id];else delete db.items[id]}
-    return {ok:false,added:0};
-  }
-  return {ok:true,added:added.length};
-}
 function reconcileRecentSeeds(){
   let changed=false;
   for(const [id,t] of Object.entries(db.items)){
@@ -883,18 +868,6 @@ function reconcileRecentSeeds(){
   }
   return changed;
 }
-function showRecentImportResult(result){
-  const el=document.createElement('div');el.className='panel';el.id='recentImportReceipt';
-  el.innerHTML='<strong>'+esc(result.ok?result.added+' new titles added to this device’s Watchlist'+(Number.isInteger(result.skipped)?' · '+result.skipped+' already saved or previously removed':''):'Could not save the new titles locally')+'</strong><p class="muted">'+esc(result.ok?'All selections are from 2021 onward. Existing titles and viewing history were not replaced. Posters and episode details load as the catalogues respond; Firebase sync may still be pending.':'Local storage is unavailable. Existing records were not changed.')+'</p>';
-  $('main').prepend(el);
-}
-function hydrateRecentMovies(){
-  if(!movieCredential()||recentMovieHydrationBusy)return;
-  const ids=all().filter(t=>t.type==='movie'&&t.recentSeedBatch==='2021-plus-v34'&&(!t.poster||!t.runtime)&&!recentMovieHydrationTried.has(t.id)).map(t=>t.id);
-  if(!ids.length)return;
-  recentMovieHydrationBusy=true;
-  (async()=>{for(const id of ids){recentMovieHydrationTried.add(id);try{await Promise.race([enrichTitle(id),new Promise((_,reject)=>setTimeout(()=>reject(Error('Catalogue timeout')),12000))])}catch{}if(view==='library'&&!query.trim()&&!$('modal').open)renderCards()}})().finally(()=>{recentMovieHydrationBusy=false});
-}
 const EXTRA_WATCHLIST_PICKS=[["tv","Pluribus","2025"],["tv","Alien: Earth","2025"],["tv","Murderbot","2025"],["tv","Andor","2022"],["tv","Station Eleven","2021"],["tv","Outer Range","2022"],["tv","The Devil's Hour","2022"],["tv","Archive 81","2022"],["tv","Bodies","2023"],["tv","1899","2022"],["tv","The Lazarus Project","2022"],["tv","Constellation","2024"],["tv","The Silent Sea","2021"],["tv","Squid Game","2021"],["tv","All of Us Are Dead","2022"],["tv","Parasyte: The Grey","2024"],["tv","Gyeongseong Creature","2023"],["tv","Moving","2023"],["tv","A Shop for Killers","2024"],["tv","Black Knight","2023"],["tv","The 8 Show","2024"],["tv","The Night Agent","2023"],["tv","The Diplomat","2023"],["tv","Slow Horses","2022"],["tv","The Day of the Jackal","2024"],["tv","The Agency","2024"],["tv","The Terminal List","2022"],["tv","Reacher","2022"],["tv","Hijack","2023"],["tv","The Patient","2022"],["tv","Presumed Innocent","2024"],["tv","Black Bird","2022"],["tv","The Chestnut Man","2021"],["tv","The Fall of the House of Usher","2023"],["tv","Midnight Mass","2021"],["tv","The Watcher","2022"],["tv","Dune: Prophecy","2024"],["tv","The Penguin","2024"],["tv","The Gentlemen","2024"],["tv","The Tourist","2022"],["tv","The Crowded Room","2023"],["tv","Shining Girls","2022"],["tv","The Resort","2022"],["tv","Farzi","2023"],["tv","Kohrra","2023"],["tv","Kaala Paani","2023"],["tv","The Railway Men","2023"],["tv","The Freelancer","2023"],["tv","The Sandman","2022"],["tv","The Wheel of Time","2021"],["movie","Oppenheimer","2023"],["movie","Everything Everywhere All at Once","2022"],["movie","The Tomorrow War","2021"],["movie","The Adam Project","2022"],["movie","Free Guy","2021"],["movie","Finch","2021"],["movie","Oxygen","2021"],["movie","Stowaway","2021"],["movie","Reminiscence","2021"],["movie","Space Sweepers","2021"],["movie","The Wandering Earth II","2023"],["movie","The Moon","2023"],["movie","JUNG_E","2023"],["movie","Nope","2022"],["movie","No One Will Save You","2023"],["movie","A Quiet Place: Day One","2024"],["movie","The Substance","2024"],["movie","The Menu","2022"],["movie","Glass Onion: A Knives Out Mystery","2022"],["movie","Wake Up Dead Man: A Knives Out Mystery","2025"],["movie","The Batman","2022"],["movie","The Killer","2023"],["movie","The Gray Man","2022"],["movie","Guy Ritchie's The Covenant","2023"],["movie","Prey","2022"],["movie","Predator: Badlands","2025"],["movie","Kingdom of the Planet of the Apes","2024"],["movie","Godzilla Minus One","2023"],["movie","Furiosa: A Mad Max Saga","2024"],["movie","The Hunger Games: The Ballad of Songbirds & Snakes","2023"],["movie","Leave the World Behind","2023"],["movie","Knock at the Cabin","2023"],["movie","Civil War","2024"],["movie","Rebel Ridge","2024"],["movie","Carry-On","2024"],["movie","Mission: Impossible - The Final Reckoning","2025"],["movie","John Wick: Chapter 4","2023"],["movie","Sinners","2025"],["movie","Weapons","2025"],["movie","The Running Man","2025"],["movie","The Long Walk","2025"],["movie","Bugonia","2025"],["movie","Blink Twice","2024"],["movie","The Pale Blue Eye","2022"],["movie","Drishyam 2","2022"],["movie","Maharaja","2024"],["movie","Jawan","2023"],["movie","Article 370","2024"],["movie","Kalki 2898 AD","2024"],["movie","Jaane Jaan","2023"]];
 let extraHydrationBusy=false,extraMetadataDirty=false;const extraLookupAttempts=new Set(),extraLookupJobs=new Map();
 function extraWatchlistId(p){
@@ -902,74 +875,8 @@ function extraWatchlistId(p){
   const slug=p[1].toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
   return 'watchpick-'+p[0]+'-'+p[2]+'-'+slug;
 }
-function installExtraWatchlist(){
-  const added=[];
-  for(const p of EXTRA_WATCHLIST_PICKS){
-    const [type,title,year]=p,id=extraWatchlistId(p);
-    if(Number(year)<=2020||db.items[id]||db.deleted[id]||suggestedExisting(p))continue;
-    db.items[id]={id,type,title,year,source:'manual',poster:'',aliases:[],genres:[],seasons:{},addedAt:now(),updatedAt:'2000-01-01T00:00:00.000Z',status:'watchlist',rating:'',notes:'',recentSeedPending:true,extraWatchlistBatch:'recent100-v37',catalogueLookup:true};
-    added.push(id);
-  }
-  if(added.length&&!store()){for(const id of added)delete db.items[id];return {ok:false,added:0,skipped:0}}
-  return {ok:true,added:added.length,skipped:EXTRA_WATCHLIST_PICKS.length-added.length};
-}
 const EXTRA_IMPORT_ID='settings-watchlist-import-recent100';
-function extraImportComplete(){
-  return db.items[EXTRA_IMPORT_ID]?.type==='watchlist-import';
-}
-function stageExtraWatchlistOnce(){
-  if(extraImportComplete()||db.extraImportReceipt?.batch==='recent100-v37')return null;
-  const result=installExtraWatchlist();
-  if(!result.ok)return result;
-  const previous=db.extraImportReceipt;
-  db.extraImportReceipt={batch:'recent100-v37',added:result.added,skipped:result.skipped,at:now()};
-  if(!store()){if(previous)db.extraImportReceipt=previous;else delete db.extraImportReceipt;return {ok:false,added:0,skipped:0,staged:result.added}}
-  return result;
-}
-function pristineExtraSeed(t){
-  return t?.extraWatchlistBatch==='recent100-v37'&&t.recentSeedPending&&t.updatedAt==='2000-01-01T00:00:00.000Z'&&!t.trashedAt&&!t.movieWatched&&!episodes(t).some(e=>e.watched)&&!t.notes&&!t.rating&&!t.pinned&&!collectionIds(t).length;
-}
-function reconcileCompletedExtraImport(remote){
-  const marker=remote.get(EXTRA_IMPORT_ID)?.item;
-  if(!validRecord(marker,EXTRA_IMPORT_ID))return false;
-  let changed=false;
-  for(const [id,t] of Object.entries(db.items)){
-    // Another device already completed the batch. Discard only untouched provisional
-    // duplicates that the completed remote import did not create.
-    if(pristineExtraSeed(t)&&!remote.has(id)){delete db.items[id];changed=true}
-  }
-  return changed;
-}
-async function finalizeExtraWatchlistImport(){
-  if(extraImportComplete()||db.extraImportReceipt?.batch!=='recent100-v37'||Object.values(db.items).some(t=>t.extraWatchlistBatch==='recent100-v37'&&t.recentSeedPending))return false;
-  const marker={id:EXTRA_IMPORT_ID,type:'watchlist-import',title:'Recent 100-title watchlist import',batch:'recent100-v37',updatedAt:now()};
-  const fs=cloud.fs,ref=fs.doc(cloud.f,SHARED_COLLECTION,EXTRA_IMPORT_ID);
-  const result=await fs.runTransaction(cloud.f,async tx=>{
-    const snap=await tx.get(ref);
-    if(snap.exists()){
-      const existing=snap.data();
-      if(!validRecord(existing.item,EXTRA_IMPORT_ID))throw Error('Watchlist import completion record is invalid');
-      return existing;
-    }
-    const payload={item:marker,deletedAt:null};tx.set(ref,payload);return payload;
-  });
-  return mergeRecord(EXTRA_IMPORT_ID,result.item,result.deletedAt);
-}
-function extraImportPanel(){
-  const receipt=db.extraImportReceipt,completed=extraImportComplete();
-  const pending=Object.values(db.items).filter(t=>t.extraWatchlistBatch==='recent100-v37'&&t.recentSeedPending).length;
-  const matched=EXTRA_WATCHLIST_PICKS.filter(p=>Object.values(db.items).some(t=>!t.trashedAt&&t.type===p[0]&&(!t.year||String(t.year)===p[2])&&[t.title,...(Array.isArray(t.aliases)?t.aliases:[])].some(n=>lookupName(n)===lookupName(p[1])))).length;
-  if(!receipt&&!completed)return '<div class="panel extra-import-panel"><strong>100-title Watchlist import</strong><p class="muted">The import has not been saved yet. Retry to add missing recommendations.</p><button class="primary" onclick="retryExtraImportNow()">Import missing titles</button></div>';
-  const label=completed?'100-title import completed':pending?'100-title import saved locally':'100-title import awaiting online confirmation';
-  const description=matched+' of the 100 recommendations are currently in your library (including titles you have watched). '+(pending?pending+' new records awaiting Firebase upload. ':completed?'Batch completion saved in Firebase. ':'Waiting for Firebase confirmation. ')+'Existing titles and viewing progress are preserved.';
-  return '<div class="panel extra-import-panel"><div class="split"><div><strong>'+esc(label)+'</strong><p class="muted">'+esc(description)+'</p></div><button class="ghost" onclick="libraryMediaView(\'Watchlist\')">Open Watchlist</button></div></div>';
-}
-function retryExtraImportNow(){
-  const r=stageExtraWatchlistOnce();
-  if(r?.ok){filter='Watchlist';query='';collectionFilter='';render();scheduleSync(0);notify(r.added+' new titles saved locally')}
-  else if(r&&!r.ok)notify('Storage is unavailable. Export a backup before making changes.');
-  else{scheduleSync(0);notify('Watchlist import already staged. Retrying synchronization.')}
-}
+function pristineExtraSeed(t){return disposableImportedTitle(t)}
 function lookupName(s){return String(s||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'').trim()}
 function lookupExact(t,candidates,nameKeys,dateKey){
   const target=lookupName(t.title),year=String(t.year||'');
@@ -1011,7 +918,7 @@ function attachExtraCatalogue(id,result){
     }
     return false;
   }
-  const t=copyTitle(id),meta=current.type==='tv'?mazeResult(data):movieResult(data);
+  const t=copyTitle(id),meta=current.type==='tv'?mazeResult(data):movieResult(data);if(!safeUrl(meta.poster))return false;
   Object.assign(t,{source:meta.source,externalId:meta.externalId,sourceUrl:meta.sourceUrl,poster:meta.poster||t.poster||'',aliases:[...new Set([...(t.aliases||[]),...(meta.aliases||[])])]});
   if(t.type==='tv'){
     // Manual episode IDs are not equivalent to provider IDs. Preserve any existing viewing data.
@@ -1033,7 +940,7 @@ async function hydrateOneExtra(id,force=false){
   const t=db.items[id];if(!t?.catalogueLookup||t.trashedAt||navigator.onLine===false||t.type==='movie'&&!movieCredential())return false;
   if(!force&&extraLookupAttempts.has(id))return false;
   extraLookupAttempts.add(id);
-  const job=(async()=>{try{const result=await fetchExtraCatalogue(t);return result?attachExtraCatalogue(id,result):false}catch{return false}finally{extraLookupJobs.delete(id)}})();
+  const job=(async()=>{try{const result=await fetchExtraCatalogue(t);return result&&await verifyCataloguePoster((result.kind==='tv'?mazeResult(result.data):movieResult(result.data)).poster)?attachExtraCatalogue(id,result):false}catch{return false}finally{extraLookupJobs.delete(id)}})();
   extraLookupJobs.set(id,job);return job;
 }
 async function hydrateExtraWatchlist(){
@@ -1059,25 +966,177 @@ function extraWatchlistStatus(){
   if(!pending)return '';
   return '<div class="notice extra-lookup-status"><span>'+pending+' imported title'+(pending===1?'':'s')+' awaiting catalogue details. Saved titles remain in your Watchlist.</span> <button class="ghost" onclick="retryExtraWatchlist()">Refresh catalogue details</button></div>';
 }
+const CATALOGUE_REPAIR_ID='settings-watchlist-catalogue-v39';
+const REPAIR_PICKS=[...EXTRA_WATCHLIST_PICKS,...WATCHLIST_PICKS.map(p=>p.slice(0,3))];
+let repairBusy=false,repairRan=false,repairStatus='';
+function disposableImportedTitle(t){
+  return !!t&&['tv','movie'].includes(t.type)&&
+    (t.extraWatchlistBatch==='recent100-v37'||t.recentSeedBatch==='2021-plus-v34')&&
+    (t.source==='manual'||!safeUrl(t.poster))&&!t.trashedAt&&
+    (!t.status||t.status==='watchlist')&&!t.movieWatched&&!episodes(t).some(e=>e.watched)&&
+    !t.notes&&!t.rating&&!t.pinned&&!collectionIds(t).length;
+}
+function repairRecordValid(t,id){
+  return !!t&&t.id===id&&t.type==='watchlist-catalogue-repair'&&t.title==='Catalogue-only watchlist import'&&t.batch==='catalogue-v39'&&
+    Array.isArray(t.targets)&&t.targets.length<=120&&new Set(t.targets).size===t.targets.length&&t.targets.every(i=>Number.isInteger(i)&&i>=0&&i<REPAIR_PICKS.length)&&
+    t.cleaned&&typeof t.cleaned==='object'&&!Array.isArray(t.cleaned)&&Object.keys(t.cleaned).length<=120&&Object.entries(t.cleaned).every(([key,at])=>/^[a-zA-Z0-9_-]+$/.test(key)&&typeof at==='string')&&
+    t.outcomes&&typeof t.outcomes==='object'&&!Array.isArray(t.outcomes)&&Object.entries(t.outcomes).every(([key,v])=>t.targets.includes(Number(key))&&['added','existing','removed','unavailable'].includes(v))&&typeof t.updatedAt==='string';
+}
+function currentRepair(){
+  const t=db.items[CATALOGUE_REPAIR_ID];return repairRecordValid(t,CATALOGUE_REPAIR_ID)?t:null;
+}
+function sameRepairPick(t,p){
+  return t?.type===p[0]&&(!t.year||String(t.year)===p[2])&&[t.title,...(Array.isArray(t.aliases)?t.aliases:[])].some(v=>lookupName(v)===lookupName(p[1]));
+}
+function repairLegacyIds(p,i){
+  if(i<EXTRA_WATCHLIST_PICKS.length)return [extraWatchlistId(p)];
+  return [recentSeedId(WATCHLIST_PICKS[i-EXTRA_WATCHLIST_PICKS.length])];
+}
+function updateRepairPanel(){
+  const el=$('catalogueImportStatus');if(el)el.outerHTML=repairPanelHTML();
+}
+function repairPanelHTML(){
+  const r=currentRepair(),blank=Object.values(db.items).filter(disposableImportedTitle).length;
+  const done=r?Object.values(r.outcomes):[],added=done.filter(x=>x==='added').length,existing=done.filter(x=>x==='existing').length,unavailable=done.filter(x=>x==='unavailable').length,removed=done.filter(x=>x==='removed').length;
+  const remaining=r?r.targets.length-done.length:100;
+  let message=r?added+' added through catalogue search · '+existing+' already saved · '+removed+' previously removed · '+unavailable+' without a verified match/poster · '+remaining+' pending.':'Waiting for Firebase to check your existing library before importing catalogue results.';
+  if(blank)message+=' '+blank+' old blank import cards are awaiting safe removal.';
+  if(!movieCredential())message+=' Movie import requires your TMDB key.';
+  if(repairStatus)message+=' '+repairStatus;
+  const canRetry=!repairBusy&&(!r||remaining>0||unavailable>0);
+  return '<div class="panel extra-import-panel" id="catalogueImportStatus" role="status"><div class="split"><div><strong>'+esc(repairBusy?'Importing real catalogue results':r&&remaining===0?'Catalogue import finished':'Catalogue-only watchlist import')+'</strong><p class="muted">'+esc(message)+'</p></div>'+(canRetry?'<button class="ghost" onclick="retryCatalogueRepair()">Retry catalogue import</button>':'')+'</div></div>';
+}
+async function prepareCatalogueRepair(){
+  const fs=cloud.fs,col=SHARED_COLLECTION,ref=fs.doc(cloud.f,col,CATALOGUE_REPAIR_ID);
+  // Only records from the two earlier auto-import batches are eligible for cleanup.
+  const candidates=Object.values(db.items).filter(disposableImportedTitle).slice(0,120).map(t=>({id:t.id,version:t.updatedAt}));
+  const out=await fs.runTransaction(cloud.f,async tx=>{
+    const state=await tx.get(ref);
+    if(state.exists()){
+      const raw=state.data();if(!repairRecordValid(raw.item,CATALOGUE_REPAIR_ID))throw Error('Invalid catalogue import status');
+      return {marker:raw.item,deleted:[]};
+    }
+    const reads=await Promise.all(candidates.map(async c=>({c,ref:fs.doc(cloud.f,col,c.id),snap:await tx.get(fs.doc(cloud.f,col,c.id))})));
+    const cleaned={},deleted=[];
+    for(const x of reads){
+      const local=db.items[x.c.id],remote=x.snap.exists()?x.snap.data():null;
+      if(!disposableImportedTitle(local)||local.updatedAt!==x.c.version)continue;
+      if(remote&&(remote.deletedAt||!disposableImportedTitle(remote.item)||remote.item.updatedAt!==local.updatedAt))continue;
+      const at=now();cleaned[x.c.id]=at;deleted.push({id:x.c.id,at});tx.set(x.ref,{item:null,deletedAt:at});
+    }
+    const targets=[];
+    REPAIR_PICKS.forEach((p,i)=>{
+      const ids=repairLegacyIds(p,i),wasCleaned=ids.some(id=>cleaned[id])||Object.entries(cleaned).some(([id])=>sameRepairPick(db.items[id],p));
+      if(i>=EXTRA_WATCHLIST_PICKS.length&&!wasCleaned)return;
+      if(ids.some(id=>db.deleted[id]&&!cleaned[id]))return;
+      targets.push(i);
+    });
+    const marker={id:CATALOGUE_REPAIR_ID,type:'watchlist-catalogue-repair',title:'Catalogue-only watchlist import',batch:'catalogue-v39',targets,cleaned,outcomes:{},updatedAt:now()};
+    tx.set(ref,{item:marker,deletedAt:null});return {marker,deleted};
+  });
+  for(const {id,at} of out.deleted){
+    if(disposableImportedTitle(db.items[id])){delete db.items[id];db.deleted[id]=at}
+  }
+  mergeRecord(CATALOGUE_REPAIR_ID,out.marker,null);
+  if(!store())throw Error('Could not save catalogue import status locally');
+  return currentRepair();
+}
+function verifyCataloguePoster(url){
+  const value=safeUrl(url);if(!value)return Promise.resolve(false);
+  return new Promise(resolve=>{
+    const image=new Image();let finished=false;
+    const finish=ok=>{if(finished)return;finished=true;clearTimeout(timer);image.onload=image.onerror=null;resolve(ok)};
+    const timer=setTimeout(()=>finish(false),10000);
+    image.onload=()=>finish(image.naturalWidth>0&&image.naturalHeight>0);
+    image.onerror=()=>finish(false);image.src=value;
+  });
+}
+async function searchCataloguePick(p){
+  const result=await fetchExtraCatalogue({type:p[0],title:p[1],year:p[2]});
+  if(!result)return null;
+  const t=p[0]==='tv'?mazeResult(result.data):movieResult(result.data);
+  if(!sameRepairPick(t,p)||Number(t.year)<=2020||!t.externalId||!safeUrl(t.poster))return null;
+  if(!await verifyCataloguePoster(t.poster))throw Error('Poster could not load');
+  Object.assign(t,{seasons:{},addedAt:now(),updatedAt:now(),status:'watchlist',rating:'',notes:'',catalogueImportBatch:'catalogue-v39'});
+  if(t.type==='tv'){
+    if(!Array.isArray(result.episodes)||!result.episodes.length)return null;
+    applyCatalogue(t,result.data,result.episodes,null,false);
+  }else if(result.detail){
+    const d=result.detail;t.runtime=d.runtime||0;t.releaseDate=d.release_date||t.releaseDate||'';t.genres=(d.genres||[]).map(x=>x.name);t.overview=d.overview||'';
+  }
+  return t;
+}
+function savedRepairMatch(p,r){
+  return Object.values(db.items).find(t=>sameRepairPick(t,p)&&!r.cleaned[t.id]&&!disposableImportedTitle(t));
+}
+async function commitRepairOutcome(index,candidate,unavailable=false){
+  const fs=cloud.fs,col=SHARED_COLLECTION,ref=fs.doc(cloud.f,col,CATALOGUE_REPAIR_ID),p=REPAIR_PICKS[index];
+  const outcome=await fs.runTransaction(cloud.f,async tx=>{
+    const snap=await tx.get(ref),r=snap.data()?.item;
+    if(!repairRecordValid(r,CATALOGUE_REPAIR_ID)||!r.targets.includes(index))throw Error('Import plan changed');
+    if(r.outcomes[index]&&r.outcomes[index]!=='unavailable')return {marker:r};
+    const existing=savedRepairMatch(p,r);
+    let state=existing?(existing.trashedAt?'removed':'existing'):unavailable?'unavailable':'removed',saved=null;
+    let candidateRef=null,remote=null;
+    if(candidate&&!existing){candidateRef=fs.doc(cloud.f,col,candidate.id);const found=await tx.get(candidateRef);remote=found.exists()?found.data():null;}
+    if(candidate&&!existing){
+      const local=db.items[candidate.id],tomb=db.deleted[candidate.id];
+      // Allow replacing a tombstone made by this cleanup, never a user's deletion.
+      const allowedLocal=!tomb||r.cleaned[candidate.id]===tomb;
+      const allowedRemote=!remote||remote.item==null&&remote.deletedAt&&r.cleaned[candidate.id]===remote.deletedAt;
+      if(local&&!disposableImportedTitle(local)){state=local.trashedAt?'removed':'existing';saved=remote;}
+      else if(allowedLocal&&allowedRemote){
+        const item={...candidate,updatedAt:now()};saved={item,deletedAt:null};tx.set(candidateRef,saved);state='added';
+      }else if(remote?.item){state=remote.item.trashedAt?'removed':'existing';saved=remote}
+    }
+    const marker={...r,outcomes:{...r.outcomes,[index]:state},updatedAt:now()};
+    tx.set(ref,{item:marker,deletedAt:null});return {marker,saved};
+  });
+  if(outcome.saved?.item)mergeRecord(outcome.saved.item.id,outcome.saved.item,outcome.saved.deletedAt);
+  // Transaction results are authoritative, including when timestamps match.
+  db.items[CATALOGUE_REPAIR_ID]=outcome.marker;
+  if(!store())throw Error('Could not save imported title locally');
+}
+async function runCatalogueRepair(retry=false){
+  if(repairBusy||!cloud||!syncVerified||navigator.onLine===false||document.visibilityState==='hidden')return;
+  if(!retry&&repairRan)return;
+  repairBusy=true;repairRan=true;repairStatus='Checking your saved titles…';updateRepairPanel();
+  try{
+    let r=currentRepair()||await prepareCatalogueRepair();
+    if(!r)throw Error('Import plan unavailable');
+    if(view==='library'&&!query.trim()&&!$('modal').open){filter='Watchlist';renderLibrary()}
+    const todo=r.targets.filter(i=>!r.outcomes[i]||retry&&r.outcomes[i]==='unavailable');
+    let checked=0,failures=0;
+    for(const i of todo){
+      if(navigator.onLine===false||document.visibilityState==='hidden')break;
+      const p=REPAIR_PICKS[i];
+      if(p[0]==='movie'&&!movieCredential())continue;
+      repairStatus='Searching '+p[1]+' ('+(checked+1)+' / '+todo.length+')…';updateRepairPanel();
+      try{
+        if(savedRepairMatch(p,currentRepair()))await commitRepairOutcome(i,null);
+        else{
+          const t=await searchCataloguePick(p);
+          await commitRepairOutcome(i,t,!t);
+        }
+      }catch(e){failures++;repairStatus='Some catalogue requests failed; retry to continue.'}
+      checked++;
+      if(checked%4===0&&view==='library'&&!query.trim()&&!$('modal').open)renderLibrary();
+      // Avoid competing with catalogue refresh and keep API request rates modest.
+      await new Promise(resolve=>setTimeout(resolve,650));
+    }
+    repairStatus=failures?failures+' search or save request(s) failed. Use Retry to continue.':'No manual placeholder cards were added.';
+  }catch(e){repairStatus='Import stopped: '+String(e.message||e).slice(0,180)}
+  finally{repairBusy=false;if(view==='library'&&!query.trim()&&!$('modal').open)renderLibrary();else updateRepairPanel();scheduleSync(0);queueCatalogue()}
+}
+function retryCatalogueRepair(){
+  repairRan=false;if(!cloud||!syncVerified){repairStatus='Connecting to Firebase…';updateRepairPanel();scheduleSync(0);return}
+  runCatalogueRepair(true);
+}
 function suggestedPanelHTML(){
   const groups=['tv','movie'].map(kind=>'<section><h3>'+(kind==='tv'?'TV Shows':'Movies')+'</h3><div class="suggested-watchlist-grid">'+WATCHLIST_PICKS.map((p,i)=>({p,i})).filter(({p})=>p[0]===kind).map(({p,i})=>{const existing=suggestedExisting(p);return '<label class="suggested-pick"><input type="checkbox" data-index="'+i+'" '+(existing?'disabled':'checked')+'><span><strong>'+esc(p[1])+' ('+esc(p[2])+')</strong><small>'+esc(existing?(existing.trashedAt?'In recycle bin — not changed':'Already in library — not changed'):p[3])+'</small></span></label>'}).join('')+'</div></section>').join('');
   return '<div class="panel" id="suggestedWatchlist"><h2>Suggested watchlist</h2><p class="muted">Science-fiction mysteries, controlled societies and hidden histories, released in 2021 or later. Select titles to add as unwatched. Existing titles and viewing progress are never replaced.</p><div class="suggested-watchlist-columns">'+groups+'</div><div class="row"><button class="primary" id="suggestedAdd" onclick="addSuggestedWatchlist(this)">Add selected to Watchlist</button><button class="ghost" onclick="go(\'library\');selectLibraryFilter(\'Watchlist\')">Open Watchlist</button></div><p id="suggestedStatus" class="notice" role="status" aria-live="polite"></p></div>';
 }
-async function resolveSuggestedTitle(p){
-  const [kind,title,year,reason,externalId]=p;let t;
-  if(kind==='tv'){
-    const exact=await getJSON('https://api.tvmaze.com/shows/'+externalId);
-    if(!exact||norm(exact.name)!==norm(title)||String(exact.premiered||'').slice(0,4)!==year)throw Error('Exact catalogue match unavailable');
-    t=mazeResult(exact);t.seasons={};await fetchSeasons(t);
-  }else{
-    if(!movieCredential())throw Error('TMDB key is not available');
-    const exact=await tget('/movie/'+externalId);
-    if(!exact||!([exact.title,exact.original_title].some(v=>norm(v)===norm(title)))||String(exact.release_date||'').slice(0,4)!==year)throw Error('Exact catalogue match unavailable');
-    t=movieResult(exact);t.seasons={};
-    try{const d=await tget('/movie/'+encodeURIComponent(t.externalId));t.runtime=d.runtime||0;t.genres=(d.genres||[]).map(g=>g.name);t.releaseDate=d.release_date||t.releaseDate}catch{}
-  }
-  return {...t,addedAt:now(),updatedAt:now(),status:'watchlist',rating:'',notes:''};
-}
+async function resolveSuggestedTitle(p){const t=await searchCataloguePick(p);if(!t)throw Error('No exact catalogue match with a poster');return t}
 async function addSuggestedWatchlist(button){
   if(suggestedImportBusy)return;
   const panel=$('suggestedWatchlist'),status=$('suggestedStatus');
@@ -1266,4 +1325,4 @@ function initUpgrade(){
   automaticBackup();setInterval(updateWorkspaceSync,2000);
 }
 
-function boot(){try{initUpgrade();const launch=new URLSearchParams(location.search).get('watchlist');let receipt=null;if(launch==='suggested')view='recommend';else if(launch==='recent'){view='library';filter='Watchlist';receipt=installRecentWatchlist()}else if(launch==='recent100'||launch==='watchlist')filter='Watchlist';const extraReceipt=stageExtraWatchlistOnce();if(extraReceipt?.ok&&extraReceipt.added>0&&view==='library')filter='Watchlist';if(launch==='recent'||launch==='recent100'||launch==='watchlist'){try{const url=new URL(location.href);url.searchParams.delete('watchlist');history.replaceState(null,'',url.href)}catch{}}render();if(receipt)showRecentImportResult(receipt);if(extraReceipt&&!extraReceipt.ok)notify('Watchlist import could not be saved. See the import panel to retry.');checkReleaseAlerts();hydrateRecentMovies();}catch(e){console.error('Watch History startup:',e);window.showStartupError(e);return}if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline support:',e));initCloud();queueCatalogue();setInterval(()=>{queueCatalogue(0);if(view==='library'&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary();checkReleaseAlerts();automaticBackup();hydrateExtraWatchlist()},60000);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
+function boot(){try{initUpgrade();const launch=new URLSearchParams(location.search).get('watchlist');let receipt=null;if(launch==='suggested')view='recommend';else if(['recent','recent100','watchlist'].includes(launch)||!currentRepair())filter='Watchlist';if(launch==='recent'||launch==='recent100'||launch==='watchlist'){try{const url=new URL(location.href);url.searchParams.delete('watchlist');history.replaceState(null,'',url.href)}catch{}}render();checkReleaseAlerts();}catch(e){console.error('Watch History startup:',e);window.showStartupError(e);return}if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline support:',e));initCloud();queueCatalogue();setInterval(()=>{queueCatalogue(0);if(view==='library'&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary();checkReleaseAlerts();automaticBackup();runCatalogueRepair()},60000);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
