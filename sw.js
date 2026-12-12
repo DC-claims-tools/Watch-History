@@ -1,6 +1,6 @@
-const CACHE='watch-history-shell-v29';
+const CACHE='watch-history-shell-v30';
 const POSTERS='watch-history-posters-v1';
-const SHELL=['./','./index.html','./watch-app-v26.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
+const SHELL=['./','./index.html','./watch-app-v26.js?v=library-split-v30','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 const POSTER_HOSTS=new Set(['image.tmdb.org','static.tvmaze.com','images.tvmaze.com']);
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('watch-history-shell-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
@@ -18,5 +18,5 @@ self.addEventListener('fetch',e=>{
   if(e.request.method!=='GET')return;
   if(e.request.destination==='image'&&u.protocol==='https:'&&POSTER_HOSTS.has(u.hostname)){e.respondWith(posterResponse(e.request).catch(()=>fetch(e.request)));return}
   if(u.origin!==self.location.origin||!u.pathname.startsWith(new URL(self.registration.scope).pathname))return;
-  e.respondWith(fetch(e.request).then(async r=>{if(r.ok){try{const cache=await caches.open(CACHE);await cache.put(e.request,r.clone())}catch{}}return r}).catch(async()=>{const cache=await caches.open(CACHE);return await cache.match(e.request,{ignoreSearch:true})||(e.request.mode==='navigate'?await cache.match('./index.html'):null)||Response.error()}));
+  e.respondWith(fetch(e.request).then(async r=>{if(r.ok){try{const cache=await caches.open(CACHE);await cache.put(e.request,r.clone())}catch{}}return r}).catch(async()=>{const cache=await caches.open(CACHE);return await cache.match(e.request,{ignoreSearch:e.request.mode==='navigate'})||(e.request.mode==='navigate'?await cache.match('./index.html'):null)||Response.error()}));
 });
