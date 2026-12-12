@@ -142,7 +142,7 @@ function renderSuggestions(q,kind,failed=false){
   const ids=new Set(ownMatches(q,kind).map(t=>t.id));
   const results=currentResults.map((t,i)=>({t,i})).filter(({t})=>!ids.has(match(t)?.id));
   const extra=kind!=='tv'&&!movieCredential()?'<p class="notice">Movie catalogue unavailable until your shared TMDB key loads or is configured in Settings.</p>':'';
-  const note=syncVerified?'':'<p class="notice">Library statuses reflect your locally available records. Online synchronization has not yet been confirmed.</p>';
+  const note='<p id="catalogueSyncNote" class="notice" '+(syncVerified?'hidden':'')+'>Library statuses reflect your locally available records. Online synchronization has not yet been confirmed.</p>';
   const group=(kind,label)=>{const items=results.filter(({t})=>t.type===kind);return items.length?'<section class="panel catalogue-match-panel"><h3>'+label+' <span class="meta">('+items.length+')</span></h3>'+items.map(({t,i})=>resultHTML(t,false,i)).join('')+(kind==='movie'&&moviePage<movieTotalPages?'<button class="ghost" onclick="loadMoreMovies(this)">More movie results</button>':'')+'</section>':''};
   $('results').innerHTML=note+ownResultsHTML(q,kind)+'<div class="catalogue-online-groups">'+group('tv','TV show catalogue')+group('movie','Movie catalogue')+'</div>'+(!results.length?'<p class="muted">No additional catalogue matches. Try another spelling or add manually.</p>':'')+(moviePage<movieTotalPages&&!results.some(({t})=>t.type==='movie')?'<button class="ghost" onclick="loadMoreMovies(this)">More movie results</button>':'')+extra+(failed?'<p class="error">Some catalogue results could not be loaded. Press Search or Enter to retry.</p>':'')+'<div class="row catalogue-end"><button class="ghost" onclick="manual()">+ Add manually</button>'+(view==='library'?'<button class="ghost" onclick="clearLibraryCatalogue()">Back to library</button>':'')+'</div>';
 }
@@ -942,7 +942,7 @@ function closeModal(){
   noteSession=null;clearTimeout(autosaveTimer);$('modal').classList.remove('up-full-note');old_closeModal();
 }
 function cloudStatus(){return navigator.onLine===false?'Offline · saved locally':syncError?'Sync error · retrying':syncVerified?'Synced online':'Syncing…'}
-function updateWorkspaceSync(){let el=$('workspaceSync');if(!el)return;el.textContent=cloudStatus();el.title=syncError||'Firebase synchronization';el.dataset.state=syncVerified?'ok':'pending'}
+function updateWorkspaceSync(){const note=$('catalogueSyncNote');if(note)note.hidden=syncVerified;let el=$('workspaceSync');if(!el)return;el.textContent=cloudStatus();el.title=syncError||'Firebase synchronization';el.dataset.state=syncVerified?'ok':'pending'}
 function automaticBackup(force=false){
   if(!prefs.backup&&!force)return;
   if(!force&&!Object.values(db.items).some(t=>['tv','movie','note','note-category','collection'].includes(t.type)))return;
