@@ -10,7 +10,7 @@ const mod=(n,m)=>((n%m)+m)%m;
 function choose(pool,skip,seed){const a=pool.filter((_,i)=>i!==skip);return [a[mod(seed,a.length)],a[mod(seed+3,a.length)],a[mod(seed+6,a.length)]]}
 function make(id,topic,kind,level,concept,prompt,correct,wrong,explain,group){
   if(new Set([correct,...wrong]).size!==4)throw Error("Duplicate answer: "+id);
-  bank.push({id,topic,kind,level,concept,prompt,correct,options:[correct,...wrong],explain,group});
+  const family=group.startsWith("case-")?"rule-"+topic+"-"+group.split("-").at(-1):group.startsWith("calc-")?group.replace(/-\d+$/,""):group;bank.push({id,topic,kind,level,concept,prompt,correct,options:[correct,...wrong],explain,group,family});
 }
 CONCEPTS.forEach((rows,c)=>{
  rows.forEach(([term,definition,example],i)=>{
@@ -33,7 +33,7 @@ LABS.forEach((lab,c)=>{
   });
  });
 });
-const money=n=>"$"+n.toLocaleString("en-CA",{maximumFractionDigits:0});
+const money=n=>"$"+n.toLocaleString("en-CA",{minimumFractionDigits:Number.isInteger(n)?0:2,maximumFractionDigits:2});
 function calc(id,topic,concept,prompt,answer,distractors,explain){
  const unique=[...new Set(distractors.filter(x=>x!==answer))];let delta=100;
  while(unique.length<3){if(!unique.includes(answer+delta))unique.push(answer+delta);delta+=100}
