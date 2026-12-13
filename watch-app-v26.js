@@ -1426,7 +1426,7 @@ function renderNoteList(){
   $('noteCategories').innerHTML=filters.map(c=>'<button type="button" class="np-cat '+(noteCategoryFilter===c.id?'active':'')+'" data-id="'+esc(c.id)+'" onclick="selectNoteCategory(this.dataset.id)"><span class="np-cat-name">'+esc(c.title)+'</span><span class="np-count">'+c.count+'</span></button>').join('');
   const q=noteQuery.toLowerCase().trim(),current=filters.find(c=>c.id===noteCategoryFilter),visible=notes.filter(t=>(noteCategoryFilter==='all'||noteCategoryId(t)===noteCategoryFilter)&&(!q||[t.title,t.noteBatch?.name,t.noteBatch?.filename,noteCategoryName(t)].some(v=>String(v||'').toLowerCase().includes(q)))).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(noteSort==='title'?a.title.localeCompare(b.title):String(b[noteSort==='created'?'addedAt':'updatedAt']||'').localeCompare(String(a[noteSort==='created'?'addedAt':'updatedAt']||''))||a.title.localeCompare(b.title)));
   const deleteCount=categoryNotesToDelete(noteCategoryFilter).length;
-  $('noteHeading').innerHTML='<div><h2>'+esc(current.title)+'</h2><div class="meta">'+visible.length+' notes</div></div><div class="row np-category-actions">'+(noteCategoryFilter!=='all'&&deleteCount?'<button type="button" class="danger ghost" data-category="'+esc(noteCategoryFilter)+'" onclick="trashCategoryNotes(this.dataset.category)" title="Permanently delete all notes in this category to the recycle bin">Delete all notes ('+deleteCount.toLocaleString()+')</button>':'')+'<button class="ghost" onclick="go(\'trash\')">Recycle bin</button></div>';
+  $('noteHeading').innerHTML='<div><h2>'+esc(current.title)+'</h2><div class="meta">'+visible.length+' notes</div></div><div class="row np-category-actions">'+(noteCategoryFilter!=='all'&&deleteCount?'<button type="button" class="danger ghost" data-category="'+esc(noteCategoryFilter)+'" onclick="trashCategoryNotes(this.dataset.category)" title="Permanently delete all notes in this category">Delete all notes ('+deleteCount.toLocaleString()+')</button>':'')+'</div>';
   root.innerHTML=visible.length?'<div class="np-file-list">'+noteFileExplorerEntries(visible,everyNote).map(entry=>entry.type==='batch'?renderNoteGroup(entry):renderNoteFileRow(entry.note)).join('')+'</div>':'<div class="empty"><h3>No matching notes</h3><button class="primary" onclick="editNote()">Create a note</button></div>';
 }
 function deleteNoteCard(id){
@@ -1811,7 +1811,7 @@ function stopDeviceSession(){
 function repaintRemote(){
   if(endingDeviceSession)return;
   if(activeId&&db.items[activeId]?.trashedAt)closeModal();
-  if((view==='library'||view==='discover')&&query.trim()&&$('results')){refreshActiveSearchResults();updateSyncDisplay();if(activeId&&!db.items[activeId])closeModal();checkReleaseAlerts()}else if(['calendar','alerts','collections','trash','global'].includes(view)&&!$('modal').open)render();else old_repaintRemote();
+  if((view==='library'||view==='discover')&&query.trim()&&$('results')){refreshActiveSearchResults();updateSyncDisplay();if(activeId&&!db.items[activeId])closeModal();checkReleaseAlerts()}else if(['calendar','alerts','collections','global'].includes(view)&&!$('modal').open)render();else old_repaintRemote();
   updateWorkspaceSync();
 }
 function initUpgrade(){
