@@ -1,0 +1,165 @@
+// Personal Planner Reminder Service v1
+// Paste this entire file into Code.gs in a NEW personal Google Apps Script project.
+// Run installReminderService once, authorize, then deploy a Web app:
+// Execute as: Me. Who has access: Anyone (anonymous access; all API calls require a private key).
+// Keep the deployment URL and connection key private. Never publish actual appointments or keys.
+const OFFSETS = [8, 4, 1];
+const PREFIX = 'event:';
+const MAX_EVENTS = 250;
+const DAY = 86400000;
+
+function installReminderService() {
+  const p = PropertiesService.getScriptProperties();
+  const owner = Session.getEffectiveUser().getEmail();
+  if (!owner || !owner.includes('@')) throw new Error('Use your personal Google account and authorize email access.');
+  // Generate a new key when run again; previously scheduled events are preserved.
+  const key = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    p.setProperties({owner: owner, keyHash: digest_(key), installed: new Date().toISOString()});
+    ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'sendDueReminders').forEach(t => ScriptApp.deleteTrigger(t));
+    ScriptApp.newTrigger('sendDueReminders').timeBased().everyMinutes(5).create();
+    // Access MailApp here to ensure its authorization is requested during installation.
+    MailApp.getRemainingDailyQuota();
+  } finally { lock.releaseLock(); }
+  console.log('PRIVATE CONNECTION KEY (copy to your planner only): ' + key);
+  console.log('Reminder service installed. Deploy as a Web app, then connect your planner.');
+}
+
+function digest_(s) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s, Utilities.Charset.UTF_8)
+    .map(b => ('0' + (b & 255).toString(16)).slice(-2)).join('');
+}
+function same_(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let v = 0; for (let i = 0; i < a.length; i++) v |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return v === 0;
+}
+function result_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+function doGet() {
+  return result_({service:'personal-planner-reminders', version:1, note:'Authenticated POST required. No appointment details are public.'});
+}
+function readEvents_(p) {
+  const all = p.getProperties();
+  return Object.keys(all).filter(k => k.startsWith(PREFIX)).map(k => {
+    try { return JSON.parse(all[k]); } catch (_) { return null; }
+  }).filter(Boolean);
+}
+function cleanup_(p, now) {
+  readEvents_(p).forEach(r => {
+    if (r.cancelled ? Number(r.changed) < now - 30*DAY : Number(r.start) < now - 7*DAY) p.deleteProperty(PREFIX+r.id);
+  });
+}
+function validId_(id) { return typeof id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(id); }
+function publicEvent_(r) {
+  return {id:r.id,title:r.title,startAt:new Date(r.start).toISOString(),zone:r.zone,revision:r.revision,
+    reminders:OFFSETS.map(h => ({hours:h,at:new Date(r.start-h*3600000).toISOString(),state:r.states[String(h)] || 'pending'}))};
+}
+function sync_(p, op, now) {
+  if (!op || !validId_(op.id) || !validId_(op.opId) || !Number.isSafeInteger(op.revision) || op.revision < 1 || op.revision > now+7*DAY) throw Error('Invalid event identifier or revision. Check your device clock.');
+  const key = PREFIX+op.id, raw = p.getProperty(key), old = raw ? JSON.parse(raw) : null;
+  if (old && (old.opId === op.opId || old.revision > op.revision || (old.revision === op.revision && old.opId !== op.opId))) {
+    return {id:op.id,opId:op.opId,state:old.opId===op.opId?(old.cancelled?'cancelled':'scheduled'):'conflict',event:old.cancelled?null:publicEvent_(old)};
+  }
+  if (!old && readEvents_(p).length >= MAX_EVENTS) throw Error('Reminder storage is full. Cancel obsolete events and wait for retention cleanup.');
+  if (op.kind === 'cancel') {
+    p.setProperty(key,JSON.stringify({id:op.id,opId:op.opId,revision:op.revision,cancelled:true,changed:now}));
+    return {id:op.id,opId:op.opId,state:'cancelled'};
+  }
+  if (op.kind !== 'upsert') throw Error('Unknown operation.');
+  const title = typeof op.title==='string'?op.title.trim():'', start = Date.parse(op.startAt), zone = String(op.zone||'UTC');
+  if (!title || title.length>180 || !Number.isFinite(start) || start<=now || start>now+5*366*DAY) throw Error('Use a title of 1–180 characters and a future appointment within five years.');
+  if (!/^[A-Za-z0-9_+\/-]{1,80}$/.test(zone)) throw Error('Invalid time zone.');
+  try { Utilities.formatDate(new Date(start),zone,'yyyy-MM-dd HH:mm'); } catch (_) { throw Error('Invalid time zone.'); }
+  const states={};
+  OFFSETS.forEach(h => {
+    const prev=old&&!old.cancelled&&old.start===start&&old.states&&old.states[String(h)];
+    states[String(h)]=prev || (start-h*3600000<=now?'skipped':'pending');
+  });
+  const r={id:op.id,opId:op.opId,revision:op.revision,title,start,zone,states,changed:now,cancelled:false};
+  p.setProperty(key,JSON.stringify(r));
+  return {id:op.id,opId:op.opId,state:'scheduled',event:publicEvent_(r)};
+}
+function doPost(e) {
+  let request;
+  try {
+    const body=e&&e.postData&&e.postData.contents;
+    if(typeof body!=='string'||body.length>150000) return result_({ok:false,error:'Invalid request.'});
+    request=JSON.parse(body);
+  } catch (_) { return result_({ok:false,error:'Invalid request.'}); }
+  const p=PropertiesService.getScriptProperties(),hash=p.getProperty('keyHash');
+  if(!request||typeof request.token!=='string'||!/^[a-fA-F0-9]{64}$/.test(request.token)||!hash||!same_(digest_(request.token),hash)) return result_({ok:false,error:'Connection key rejected. Run setup and check the key.'});
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(15000))return result_({ok:false,error:'Service busy. Retry shortly.'});
+  try {
+    const now=Date.now(),owner=p.getProperty('owner');
+    if(!owner)throw Error('Run installReminderService in the script editor.');
+    if(request.action==='ping') return result_({ok:true,service:'personal-planner-reminders',version:1,installed:!!p.getProperty('installed'),lastRun:p.getProperty('lastRun')||null});
+    if(request.action==='list') {
+      cleanup_(p,now);
+      return result_({ok:true,events:readEvents_(p).filter(r=>!r.cancelled).sort((a,b)=>a.start-b.start).map(publicEvent_),lastRun:p.getProperty('lastRun')||null,quota:MailApp.getRemainingDailyQuota()});
+    }
+    if(request.action==='test') {
+      const prior=Number(p.getProperty('lastTest')||0);
+      if(now-prior<300000)throw Error('A test email was recently requested. Wait five minutes before another test.');
+      if(MailApp.getRemainingDailyQuota()<1)throw Error('Daily email quota exhausted.');
+      // Reserve the test slot before sending to limit retries and abuse.
+      p.setProperty('lastTest',String(now));
+      MailApp.sendEmail({to:owner,subject:'Personal Planner — reminder connection test',body:'Your Google Apps Script reminder service can send email from your personal account. Future synchronized appointments are checked every five minutes.',name:'Personal Planner'});
+      return result_({ok:true,sent:true});
+    }
+    if(request.action==='sync') {
+      if(!Array.isArray(request.ops)||request.ops.length<1||request.ops.length>25)throw Error('Invalid operation batch.');
+      cleanup_(p,now);
+      const results=request.ops.map(op=>{try{return sync_(p,op,now)}catch(err){return {id:String(op&&op.id||''),opId:String(op&&op.opId||''),state:'error',error:err.message||'Invalid event.'}}});
+      return result_({ok:true,results});
+    }
+    throw Error('Unknown action.');
+  } catch(err) { return result_({ok:false,error:err.message||'Reminder service error.'}); }
+  finally {lock.releaseLock();}
+}
+
+// Installable trigger. All outgoing messages go ONLY to the authorized owner.
+// No arbitrary recipient or email body can be provided through the public endpoint.
+function sendDueReminders() {
+  const p=PropertiesService.getScriptProperties(),lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000))return;
+  try {
+    const now=Date.now(),owner=p.getProperty('owner');
+    if(!owner)return;
+    p.setProperty('lastRun',new Date(now).toISOString());
+    cleanup_(p,now);
+    let remaining=MailApp.getRemainingDailyQuota();
+    const records=readEvents_(p).filter(r=>!r.cancelled).sort((a,b)=>a.start-b.start);
+    for(const r of records) {
+      const key=PREFIX+r.id;
+      if(r.start<=now) {
+        let changed=false;
+        OFFSETS.forEach(h=>{if(r.states[String(h)]==='pending'){r.states[String(h)]='missed';changed=true}});
+        if(changed)p.setProperty(key,JSON.stringify(r));
+        continue;
+      }
+      const due=OFFSETS.filter(h=>r.states[String(h)]==='pending'&&r.start-h*3600000<=now);
+      if(!due.length||remaining<1)continue;
+      // If the service was unavailable across several reminder windows, send only the
+      // most recent due reminder instead of a burst of obsolete messages.
+      const h=due[due.length-1],at=Utilities.formatDate(new Date(r.start),r.zone,'EEE, MMM d, yyyy h:mm a z');
+      const subject='Appointment reminder — '+r.title.replace(/[\r\n]+/g,' ').slice(0,140);
+      const body='Appointment: '+r.title+'\nScheduled start: '+at+'\nReminder window: '+h+' hour'+(h===1?'':'s')+' before the appointment.\n\nSent by your Personal Planner reminder service. The scheduler checks approximately every five minutes.';
+      try {
+        MailApp.sendEmail({to:owner,subject,body,name:'Personal Planner'});
+        remaining--;
+        r.states[String(h)]='sent';
+        due.slice(0,-1).forEach(x=>r.states[String(x)]='missed');
+        p.setProperty(key,JSON.stringify(r));
+      } catch(err) {
+        // Leave the reminder pending so a subsequent trigger may retry if the event is still future.
+        // A crash after mail delivery but before saving state may very rarely duplicate a reminder.
+        console.error('Reminder delivery attempt failed; will retry if still applicable.');
+      }
+    }
+  } finally {lock.releaseLock();}
+}
