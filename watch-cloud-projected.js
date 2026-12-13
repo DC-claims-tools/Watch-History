@@ -62,17 +62,20 @@ function row(d){return {...decodeFields(d.fields),_updateTime:d.updateTime}}
 function client(config,getToken,signal,fetcher=root.fetch.bind(root)){
  const prefix='projects/'+config.projectId+'/databases/(default)/documents',endpoint='https://firestore.googleapis.com/v1/'+prefix,collection='publicWatchHistory';
  const name=id=>prefix+'/'+collection+'/'+id;
- async function request(path,body,params={}){
-  if(signal?.aborted)throw Error('Session ended');
+ async function request(path,body,params={},requestSignal){
+  if(signal?.aborted||requestSignal?.aborted)throw Error('Session ended');
   const query=[['key',config.apiKey]];
   for(const [k,vs] of Object.entries(params))for(const v of Array.isArray(vs)?vs:[vs])query.push([k,v]);
   const url=endpoint+path+'?'+query.map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(v)).join('&');
   const token=await getToken(),headers={Accept:'application/json'};
-  if(signal?.aborted)throw Error('Session ended');
+  if(signal?.aborted||requestSignal?.aborted)throw Error('Session ended');
   if(token)headers.Authorization='Bearer '+token;
   if(body!==undefined)headers['Content-Type']='application/json';
-  const response=await fetcher(url,{method:body===undefined?'GET':'POST',headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',credentials:'omit',signal});
+  // A note request can be cancelled separately from the entire page session.
+  const combined=requestSignal&&signal&&typeof AbortSignal!=='undefined'&&typeof AbortSignal.any==='function'?AbortSignal.any([signal,requestSignal]):requestSignal||signal;
+  const response=await fetcher(url,{method:body===undefined?'GET':'POST',headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',credentials:'omit',signal:combined});
   const result=await response.json();
+  if(signal?.aborted||requestSignal?.aborted)throw Error('Request cancelled');
   if(!response.ok){const e=Error(result?.error?.message||'Firebase request failed');e.code=response.status===403?'permission-denied':response.status===404?'not-found':response.status===409||response.status===412?'conflict':result?.error?.status||String(response.status);throw e}
   return result;
  }
@@ -103,7 +106,7 @@ function client(config,getToken,signal,fetcher=root.fetch.bind(root)){
  async function body(meta,expected,requestSignal){
   if(!meta||meta.type!=='note'||meta.trashedAt||!expected?._updateTime||meta.updatedAt!==expected.item?.updatedAt)throw Error('Note changed. Refresh the library.');
   if(requestSignal?.aborted)throw Error('Note closed');
-  const d=await request('/'+collection+'/'+encodeURIComponent(meta.id),undefined,{'mask.fieldPaths':BODY_MASK});
+  const d=await request('/'+collection+'/'+encodeURIComponent(meta.id),undefined,{'mask.fieldPaths':BODY_MASK},requestSignal);
   const r=row(d),item=r.item;
   if(requestSignal?.aborted||signal?.aborted)throw Error('Note closed');
   if(r._updateTime!==expected._updateTime||r.deletedAt||item?.id!==meta.id||item.type!=='note'||item.trashedAt||typeof item.text!=='string'||item.text.length>100000)throw Error('This note changed or was deleted. Refresh and try again.');

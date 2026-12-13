@@ -5,7 +5,7 @@ const ephemeralPreferences=new Map();
 const deviceStorage={getItem:k=>ephemeralPreferences.get(k)??null,setItem:(k,v)=>ephemeralPreferences.set(k,String(v)),removeItem:k=>ephemeralPreferences.delete(k)};
 let endingDeviceSession=false;
 const sessionAbort=new AbortController();
-let noteOpenSequence=0,noteLoading=false,idleTimer=null,lastInteraction=Date.now();
+let noteOpenSequence=0,noteLoading=false,noteReadAbort=null,idleTimer=null,lastInteraction=Date.now();
 const idleOptions=[1,5,10,15,30,0],requestedIdle=new URLSearchParams(location.search).get('idle');
 let idleMinutes=requestedIdle!==null&&idleOptions.includes(Number(requestedIdle))?Number(requestedIdle):5;
 function setIdleMinutes(value){
@@ -935,7 +935,7 @@ function renderStatistics(){
   const section=document.createElement('section');section.innerHTML='<div class="row"><button onclick="refreshMissingRuntimes(this)">Refresh missing catalogue details</button></div><div class="stats up-stats"><div class="stat"><b>'+Math.round(s.total/60*10)/10+' h</b><span>Known viewing time</span></div><div class="stat"><b>'+s.longest+'</b><span>Longest daily streak</span></div><div class="stat"><b>'+(s.days?Math.round(s.dated/s.days*10)/10:0)+'</b><span>Items per active day</span></div><div class="stat"><b>'+ (s.years[year]||0)+'</b><span>Watched in '+year+'</span></div></div><p class="notice">Runtime available for '+s.known+' of '+e.length+' watched items. TV average runtime is used when an episode-specific value is unavailable.</p><div class="up-tiles"><div class="panel"><h3>Monthly activity</h3>'+statBars(Object.fromEntries(Object.entries(s.months).sort().slice(-12).map(([k,v])=>[k,v.count])))+'</div><div class="panel"><h3>Monthly known watch time (hours)</h3>'+statBars(Object.fromEntries(Object.entries(s.months).sort().slice(-12).map(([k,v])=>[k,Math.round(v.minutes/6)/10])),' h')+'</div><div class="panel"><h3>Yearly activity</h3>'+statBars(s.years)+'</div><div class="panel"><h3>Favourite genres</h3>'+statBars(s.genres)+'</div><div class="panel"><h3>Most watched titles</h3>'+statBars(s.titles)+'</div></div><div class="panel"><h3>'+year+' viewing recap</h3><p>'+ (s.years[year]||0)+' movies and episodes logged this year.</p><p>Most watched titles and genre breakdown are based on your saved viewing records.</p></div>';$('main').appendChild(section);
 }
 async function refreshMissingRuntimes(button){button.disabled=true;let n=0;const ids=all().filter(t=>(!t.runtime||t.type==='movie'&&!t.releaseDate)&&((t.source==='tmdb'&&movieCredential())||t.source==='maze')).slice(0,25).map(t=>t.id);try{for(const id of ids){try{await enrichTitle(id);n++}catch{}await new Promise(r=>setTimeout(r,250))}if(view==='statistics')renderStatistics();notify(n+' of '+ids.length+' catalogue records refreshed'+(ids.length===25?' · run again for more':''))}finally{button.disabled=false}}
-function renderGlobal(){ $('main').innerHTML=renderPageHeader('','Global search','')+'<div class="toolbar"><input id="globalQuery" type="search" placeholder="Search titles, viewing notes and Notepad…" value="'+esc(globalQuery)+'" oninput="globalQuery=this.value;globalResults()"></div><div id="globalResults"></div>';globalResults()}
+function renderGlobal(){ $('main').innerHTML=renderPageHeader('','Global search','')+'<div class="toolbar"><input id="globalQuery" type="search" placeholder="Search titles, viewing notes and Notepad names…" value="'+esc(globalQuery)+'" oninput="globalQuery=this.value;globalResults()"></div><div id="globalResults"></div>';globalResults()}
 function globalResults(){
   const q=globalQuery.trim().toLowerCase(),root=$('globalResults');if(!q){root.innerHTML='<div class="empty">Type to search across your workspace.</div>';return}
   const ts=all().filter(t=>[t.title,t.notes,...(t.aliases||[])].some(v=>String(v||'').toLowerCase().includes(q))),ns=allNotes().filter(t=>[t.title,noteCategoryName(t)].some(v=>String(v||'').toLowerCase().includes(q)));
@@ -1649,13 +1649,14 @@ function notePasteFits(current,start,end,pasted){
 async function editNote(id){
   if(noteSession&&!await flushNote(true))return;
   const existing=id?db.items[id]:null;if(id&&(existing?.type!=='note'||existing.trashedAt))return notify('Note is not available');
-  const serial=++noteOpenSequence;noteSession=null;clearTimeout(autosaveTimer);let body='';
+  const serial=++noteOpenSequence;noteReadAbort?.abort();noteReadAbort=null;noteSession=null;clearTimeout(autosaveTimer);let body='';
   if(existing){
    noteLoading=true;activeId=null;modal('Open note','<p class="muted">Retrieving note from Firebase…</p>');
-   try{body=await readNoteBody(existing)}
+   const controller=new AbortController();noteReadAbort=controller;
+   try{body=await readNoteBody(existing,controller.signal)}
    catch(e){if(serial===noteOpenSequence&&!endingDeviceSession){noteLoading=false;old_closeModal();notify(String(e.message||e));scheduleSync(0)}return}
    if(serial!==noteOpenSequence||endingDeviceSession)return;
-   noteLoading=false;
+   noteReadAbort=null;noteLoading=false;
   }
   if(endingDeviceSession)return;
 
@@ -1714,7 +1715,7 @@ async function saveNoteDraft(s,interactive){
   renderNoteList();return true;
 }
 async function closeModal(){
-  if(noteLoading){noteOpenSequence++;noteLoading=false;old_closeModal();return true}
+  if(noteLoading){noteOpenSequence++;noteReadAbort?.abort();noteReadAbort=null;noteLoading=false;old_closeModal();return true}
   if(bulkNoteSession?.saving)return false;
   if(bulkNoteSession&&$('bulkNoteText')&&(bulkNoteSession.reading||bulkText().length)&&!confirm('Discard this unsaved bulk import?'))return;
   bulkNoteSession=null;
@@ -1801,7 +1802,7 @@ function renderSettings(){
  $('main').prepend(designSettings());updateMovieCredentialStatus();
 }
 function stopDeviceSession(){
- endingDeviceSession=true;storageReady=false;hasServerSnapshot=false;sessionAbort.abort();clearTimeout(idleTimer);noteOpenSequence++;noteLoading=false;
+ endingDeviceSession=true;storageReady=false;hasServerSnapshot=false;sessionAbort.abort();noteReadAbort?.abort();noteReadAbort=null;clearTimeout(idleTimer);noteOpenSequence++;noteLoading=false;
  clearTimeout(syncTimer);clearTimeout(catalogueTimer);clearTimeout(autosaveTimer);
  if(unsub){unsub();unsub=null}
  if(cloud?.auth){try{cloud.authmod.signOut(cloud.auth).catch(()=>{})}catch{}}cloud=null;
@@ -1818,7 +1819,7 @@ function initUpgrade(){
   applyWorkspacePrefs();installNoteStyles();
   const style=document.createElement('style');style.textContent=UPGRADE_CSS+APPEARANCE_CSS+".extra-import-panel{margin:10px 0;padding:12px 15px;border-color:var(--line)}.extra-import-panel p{margin:4px 0 0;font-size:12px}.extra-import-panel .split{gap:10px;flex-wrap:wrap}"+".watching-shortcut.summary-selected{outline:1px solid var(--accent);outline-offset:-1px}"+".catalogue-result-actions{display:flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:wrap;flex:0 0 auto;max-width:48%}.catalogue-result-actions button{white-space:normal}.bulk-watched-button{border-color:var(--accent2);color:var(--accent);font-weight:650}.bulk-watched-button:hover{background:var(--accent-soft)}.bulk-progress-panel .bulk-watched-button{background:var(--accent);color:var(--accent-ink);border-color:transparent}@media(max-width:720px){.catalogue-result-actions{flex-direction:column;align-items:stretch;max-width:40%}.catalogue-result-actions button{max-width:140px}.catalogue-result .grow{min-width:0}}"+".media-switch{grid-template-columns:repeat(4,minmax(0,1fr))!important}@media(max-width:720px){.media-switch{grid-template-columns:repeat(2,minmax(0,1fr))!important}}"+"\n.library-catalogue-form{display:flex;align-items:center;gap:8px;flex:1 1 560px;min-width:0}\n.library-catalogue-form input{flex:1;min-width:100px}\n.library-catalogue-form select{width:auto;max-width:34%}\n.library-catalogue-results{margin-top:16px}\n.catalogue-online-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}\n.catalogue-online-groups>.panel{margin:10px 0}\n.catalogue-online-groups>.panel:only-child{grid-column:1/-1}\n.catalogue-status{display:inline-block;font-size:12px;font-weight:650;margin-top:4px;padding:3px 8px;border-radius:6px;color:var(--muted);background:var(--panel2)}\n.catalogue-status.status-done,.catalogue-status.status-progress{color:var(--accent);background:var(--accent-soft)}\n.catalogue-status.status-saved{color:var(--text);border:1px solid var(--line)}\n.catalogue-result button{font-size:12px;padding:7px 10px}\n.catalogue-match-panel h3{margin-bottom:8px}\n.catalogue-end{margin:12px 0}\n@media(max-width:900px){.catalogue-online-groups{grid-template-columns:1fr}}\n@media(max-width:520px){.library-catalogue-form{flex-wrap:wrap;gap:6px}.library-catalogue-form input{flex:1 1 100%}.library-catalogue-form select{max-width:none;flex:1}.catalogue-result button{font-size:11px;white-space:normal;max-width:105px}.catalogue-result .poster{width:42px}}\n"+".suggested-watchlist-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin:15px 0}.suggested-watchlist-grid{display:grid;gap:6px;margin-top:8px}.suggested-pick{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:8px;padding:9px;background:var(--bg);cursor:pointer}.suggested-pick input{width:18px;height:18px;flex:none;margin-top:3px;accent-color:var(--accent)}.suggested-pick small{display:block;line-height:1.4}.suggested-pick:has(input:disabled){opacity:.65}@media(max-width:720px){.suggested-watchlist-columns{grid-template-columns:1fr}}"+"\n.media-board{display:grid;gap:16px;align-items:start;margin-top:16px;min-width:0}\n.media-board.two-media{grid-template-columns:repeat(2,minmax(0,1fr))}\n.media-board.one-media{grid-template-columns:minmax(0,1fr)}\n.media-board .media-section{min-width:0;margin:0;padding:13px;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel)}\n.media-board .media-section+.media-section{border-top:1px solid var(--line);padding:13px}\n.media-board .media-section-heading{align-items:center;padding-bottom:10px;border-bottom:1px solid var(--line)}\n.media-board .media-section-heading h2{font-size:21px;margin-bottom:3px}\n.media-board .media-add{font-size:12px;padding:7px 10px;white-space:nowrap}\n.media-board .media-featured h3{font-size:13px;color:var(--accent);margin-top:12px}\n.media-board .media-featured .up-title-grid{margin-top:8px}\n.media-board.two-media .up-title-grid.compact{grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr))}\n.media-board.two-media .up-title-grid.detail{grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr))}\n.media-board .media-empty{margin-bottom:0}\n@media(max-width:900px){.media-board.two-media{grid-template-columns:minmax(0,1fr)}}\n@media(max-width:720px){.media-board .media-section,.media-board .media-section+.media-section{padding:10px}.media-board .media-section-heading h2{font-size:18px}}\n"+"\n.media-switch{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0 8px}\n.media-tab{display:flex;align-items:center;justify-content:space-between;gap:6px;text-align:left;background:var(--panel);min-height:44px;padding:9px 13px}\n.media-tab strong{font-size:16px;font-variant-numeric:tabular-nums}\n.media-tab.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}\n.media-section{margin-top:20px}.media-section+.media-section{border-top:1px solid var(--line);padding-top:16px}\n.media-section-heading{display:flex;align-items:baseline;justify-content:space-between;gap:10px}.media-section-heading h2{font-size:20px;letter-spacing:-.3px}\n.media-empty{padding:16px;margin-top:9px}.media-empty button{margin-top:8px}\n@media(max-width:720px){.media-switch{gap:5px}.media-tab{font-size:12px;padding:8px;min-height:42px}.media-tab strong{font-size:14px}.media-section-heading h2{font-size:18px}}\n";document.head.appendChild(style);
   const sync=document.createElement('span');sync.id='workspaceSync';sync.className='up-sync';sync.setAttribute('role','status');$('headerAction').before(sync);
-  const clear=document.createElement('button');clear.type='button';clear.className='ghost';clear.textContent='Clear session';clear.style.cssText='font-size:11px;white-space:nowrap;padding:6px 9px';clear.onclick=clearSession;$('headerAction').before(clear);
+  const clear=document.createElement('button');clear.type='button';clear.id='clearSessionButton';clear.className='ghost';clear.textContent='Clear session';clear.style.cssText='font-size:11px;white-space:nowrap;padding:6px 9px';clear.onclick=clearSession;$('headerAction').before(clear);
   document.addEventListener('keydown',workspaceShortcut);
   for(const event of ['pointerdown','keydown','wheel','touchstart','input'])document.addEventListener(event,markInteraction,{capture:true,passive:true});
   scheduleIdle();
@@ -1829,7 +1830,7 @@ function initUpgrade(){
   window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&noteSession?.dirty&&!endingDeviceSession)flushNote(false)});
   // No beforeunload handler: reload and close without confirmation prompts.
-  document.addEventListener('click',e=>{if(!localSaving||!e.target.closest?.('button'))return;e.preventDefault();e.stopImmediatePropagation();notify('Saving to Firebase. Try again once the save completes.')},true);
+  document.addEventListener('click',e=>{if(!localSaving||!e.target.closest?.('button')||e.target.closest?.('#clearSessionButton'))return;e.preventDefault();e.stopImmediatePropagation();notify('Saving to Firebase. Try again once the save completes.')},true);
   document.addEventListener('submit',e=>{if(localSaving){e.preventDefault();e.stopImmediatePropagation();notify('A cloud save is still in progress. Try again.')}},true);
   setInterval(updateWorkspaceSync,2000);
 }
