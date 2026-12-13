@@ -308,6 +308,7 @@ function installNoteStyles(){
   .np-plain-status{gap:8px;flex-wrap:wrap;margin-top:6px}
   .np-plain-status #noteCount{font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}
   .np-header-actions{flex-wrap:nowrap;gap:6px}
+  .np-category-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
   .np-bulk-form .note-editor{font-family:Consolas,ui-monospace,SFMono-Regular,monospace;font-size:14px;line-height:1.5;min-height:35dvh;tab-size:4}
   .np-batch-summary{display:grid;gap:12px}
   .np-batch-summary h3{overflow-wrap:anywhere}
@@ -1234,6 +1235,42 @@ function saveNoteCategory(id,value,parentId=''){
   if(recordUpdate({...previous,id:id||'note-category-'+uid(),type:'note-category',title,parentId,addedAt:previous?.addedAt||now()},true)){renderNoteList();manageNoteCategories();notify('Category saved')}
 }
 function noteColor(t){return ['slate','green','blue','purple','amber','rose'].includes(t?.color)?t.color:'slate'}
+// Category-wide deletion: use the same recoverable trash model as individual notes.
+function categoryNotesToDelete(categoryId){
+  if(categoryId==='all'||typeof categoryId!=='string'||(categoryId!==''&&!validNoteCategory(categoryId)))return [];
+  return allNotes().filter(t=>noteCategoryId(t)===categoryId);
+}
+function trashCategoryNotes(categoryId){
+  if(view!=='notepad'||categoryId!==noteCategoryFilter||$('modal').open)return false;
+  const notes=categoryNotesToDelete(categoryId);
+  if(!notes.length){notify('No notes to delete in this category');return false}
+  const name=categoryId?noteCategoryPath(categoryId):'Uncategorized';
+  const count=notes.length,archived=notes.filter(t=>t.archived).length;
+  const message='Move all '+count.toLocaleString()+' '+(count===1?'note':'notes')+' in "'+name+'" to the recycle bin?'
+    +(archived?'\n\nThis includes '+archived.toLocaleString()+' archived '+(archived===1?'note.':'notes.'):'')
+    +'\n\nAll notes in this exact category are affected, even if hidden by search, pin or archive filters. Subcategories, other categories and the category itself will remain unchanged.'
+    +'\n\nThe deletion will sync across your devices. You can restore the notes from the recycle bin.';
+  if(!confirm(message))return false;
+  const stamp=now(),previous=notes.map(t=>({note:t,hadDeletion:Object.prototype.hasOwnProperty.call(db.deleted,t.id),deleted:db.deleted[t.id]}));
+  for(const {note:t} of previous){
+    db.items[t.id]={...t,trashedAt:stamp,updatedAt:stamp};
+    delete db.deleted[t.id];
+  }
+  // Commit locally in one operation, so storage failure cannot leave half a category deleted.
+  let saved=false;
+  try{saved=store()}catch{}
+  if(!saved){
+    for(const {note:t,hadDeletion,deleted} of previous){
+      db.items[t.id]=t;
+      if(hadDeletion)db.deleted[t.id]=deleted;else delete db.deleted[t.id];
+    }
+    notify('Unable to save the deletion. No notes were moved.');return false;
+  }
+  scheduleSync(0);renderNoteList();
+  notify(count.toLocaleString()+' '+(count===1?'note':'notes')+' moved to the recycle bin on this device · syncing online');
+  return true;
+}
+
 function renderNoteList(){
   const root=$('noteList');if(!root)return;
   if(!$('noteShelf')){const toolbar=$('noteSearch').parentElement,sel=document.createElement('select');sel.id='noteShelf';sel.setAttribute('aria-label','Note archive filter');sel.innerHTML='<option value="active">Active notes</option><option value="archive">Archived notes</option><option value="pinned">Pinned notes</option>';sel.value=noteShelf;sel.onchange=()=>{noteShelf=sel.value;renderNoteList()};toolbar.appendChild(sel)}
@@ -1243,7 +1280,8 @@ function renderNoteList(){
   const filters=[{id:'all',title:'All notes',count:notes.length},...cats.map(c=>({id:c.id,title:noteCategoryPath(c.id),count:counts.get(c.id)||0})),{id:'',title:'Uncategorized',count:counts.get('')||0}];
   $('noteCategories').innerHTML=filters.map(c=>'<button type="button" class="np-cat '+(noteCategoryFilter===c.id?'active':'')+'" data-id="'+esc(c.id)+'" onclick="selectNoteCategory(this.dataset.id)"><span class="np-cat-name">'+esc(c.title)+'</span><span class="np-count">'+c.count+'</span></button>').join('');
   const q=noteQuery.toLowerCase().trim(),current=filters.find(c=>c.id===noteCategoryFilter),visible=notes.filter(t=>(noteCategoryFilter==='all'||noteCategoryId(t)===noteCategoryFilter)&&(!q||[t.title,t.text,noteCategoryName(t)].some(v=>String(v||'').toLowerCase().includes(q)))).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(noteSort==='title'?a.title.localeCompare(b.title):String(b[noteSort==='created'?'addedAt':'updatedAt']||'').localeCompare(String(a[noteSort==='created'?'addedAt':'updatedAt']||''))||a.title.localeCompare(b.title)));
-  $('noteHeading').innerHTML='<div><h2>'+esc(current.title)+'</h2><div class="meta">'+visible.length+' notes</div></div><button class="ghost" onclick="go(\'trash\')">Recycle bin</button>';
+  const deleteCount=categoryNotesToDelete(noteCategoryFilter).length;
+  $('noteHeading').innerHTML='<div><h2>'+esc(current.title)+'</h2><div class="meta">'+visible.length+' notes</div></div><div class="row np-category-actions">'+(noteCategoryFilter!=='all'&&deleteCount?'<button type="button" class="danger ghost" data-category="'+esc(noteCategoryFilter)+'" onclick="trashCategoryNotes(this.dataset.category)" title="Move all notes in this category to the recycle bin">Delete all notes ('+deleteCount.toLocaleString()+')</button>':'')+'<button class="ghost" onclick="go(\'trash\')">Recycle bin</button></div>';
   root.innerHTML=visible.length?'<div class="note-grid">'+visible.map(t=>'<article class="up-note '+noteColor(t)+'"><button class="note-card" data-id="'+esc(t.id)+'" onclick="editNote(this.dataset.id)"><span class="np-card-category">'+esc(noteCategoryName(t))+'</span><strong>'+esc(t.title||'Untitled note')+'</strong>'+(noteBatchInfo(t)?'<div class="meta">Part '+noteBatchInfo(t).index+' of '+noteBatchInfo(t).total+' · '+t.text.length.toLocaleString()+' characters</div>':'')+'<div class="note-preview">'+esc(t.text?t.text.slice(0,240)+(t.text.length>240?'…':''):'Empty note')+'</div><div class="meta">Edited '+esc(dateText(t.updatedAt))+'</div></button><div class="up-card-actions">'+(noteBatchInfo(t)?'<button class="ghost" data-id="'+esc(t.id)+'" onclick="openNoteBatch(this.dataset.id)">All parts</button>':'')+'<button class="ghost" data-id="'+esc(t.id)+'" onclick="toggleNoteFlag(this.dataset.id,\'pinned\')">'+(t.pinned?'Unpin':'Pin')+'</button><button class="ghost" data-id="'+esc(t.id)+'" onclick="toggleNoteFlag(this.dataset.id,\'archived\')">'+(t.archived?'Unarchive':'Archive')+'</button></div></article>').join('')+'</div>':'<div class="empty"><h3>No matching notes</h3><button class="primary" onclick="editNote()">Create a note</button></div>';
 }
 function toggleNoteFlag(id,key){const t=db.items[id];if(t?.type!=='note'||!['pinned','archived'].includes(key))return;if(recordUpdate({...t,[key]:!t[key]},true))renderNoteList()}
