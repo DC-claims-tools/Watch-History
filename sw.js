@@ -1,6 +1,6 @@
-const CACHE='watch-history-shell-v46';
+const CACHE='watch-history-shell-v47';
 const POSTERS='watch-history-posters-v1';
-const SHELL=['./','./index.html','./watch-storage.js?v=1','./watch-app-v26.js?v=quick-note-delete-v46','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
+const SHELL=['./','./index.html','./watch-storage.js?v=1','./watch-app-v26.js?v=grouped-notepad-v47','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 const POSTER_HOSTS=new Set(['image.tmdb.org','static.tvmaze.com','images.tvmaze.com']);
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('watch-history-shell-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
