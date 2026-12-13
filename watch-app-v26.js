@@ -307,6 +307,8 @@ function installNoteStyles(){
   .np-plain-note .note-editor{font-family:Consolas,ui-monospace,SFMono-Regular,monospace;line-height:1.5;font-size:14px;tab-size:4;resize:vertical;min-height:55dvh}
   .np-plain-status{gap:8px;flex-wrap:wrap;margin-top:6px}
   .np-plain-status #noteCount{font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}
+  .np-note-organization summary{cursor:pointer;margin:8px 0}
+  .np-note-organization .row{gap:6px}
   .np-header-actions{flex-wrap:nowrap;gap:6px}
   .np-category-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
   .np-bulk-form .note-editor{font-family:Consolas,ui-monospace,SFMono-Regular,monospace;font-size:14px;line-height:1.5;min-height:35dvh;tab-size:4}
@@ -1282,8 +1284,32 @@ function renderNoteList(){
   const q=noteQuery.toLowerCase().trim(),current=filters.find(c=>c.id===noteCategoryFilter),visible=notes.filter(t=>(noteCategoryFilter==='all'||noteCategoryId(t)===noteCategoryFilter)&&(!q||[t.title,t.text,noteCategoryName(t)].some(v=>String(v||'').toLowerCase().includes(q)))).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(noteSort==='title'?a.title.localeCompare(b.title):String(b[noteSort==='created'?'addedAt':'updatedAt']||'').localeCompare(String(a[noteSort==='created'?'addedAt':'updatedAt']||''))||a.title.localeCompare(b.title)));
   const deleteCount=categoryNotesToDelete(noteCategoryFilter).length;
   $('noteHeading').innerHTML='<div><h2>'+esc(current.title)+'</h2><div class="meta">'+visible.length+' notes</div></div><div class="row np-category-actions">'+(noteCategoryFilter!=='all'&&deleteCount?'<button type="button" class="danger ghost" data-category="'+esc(noteCategoryFilter)+'" onclick="trashCategoryNotes(this.dataset.category)" title="Move all notes in this category to the recycle bin">Delete all notes ('+deleteCount.toLocaleString()+')</button>':'')+'<button class="ghost" onclick="go(\'trash\')">Recycle bin</button></div>';
-  root.innerHTML=visible.length?'<div class="note-grid">'+visible.map(t=>'<article class="up-note '+noteColor(t)+'"><button class="note-card" data-id="'+esc(t.id)+'" onclick="editNote(this.dataset.id)"><span class="np-card-category">'+esc(noteCategoryName(t))+'</span><strong>'+esc(t.title||'Untitled note')+'</strong>'+(noteBatchInfo(t)?'<div class="meta">Part '+noteBatchInfo(t).index+' of '+noteBatchInfo(t).total+' · '+t.text.length.toLocaleString()+' characters</div>':'')+'<div class="note-preview">'+esc(t.text?t.text.slice(0,240)+(t.text.length>240?'…':''):'Empty note')+'</div><div class="meta">Edited '+esc(dateText(t.updatedAt))+'</div></button><div class="up-card-actions">'+(noteBatchInfo(t)?'<button class="ghost" data-id="'+esc(t.id)+'" onclick="openNoteBatch(this.dataset.id)">All parts</button>':'')+'<button class="ghost" data-id="'+esc(t.id)+'" onclick="toggleNoteFlag(this.dataset.id,\'pinned\')">'+(t.pinned?'Unpin':'Pin')+'</button><button class="ghost" data-id="'+esc(t.id)+'" onclick="toggleNoteFlag(this.dataset.id,\'archived\')">'+(t.archived?'Unarchive':'Archive')+'</button></div></article>').join('')+'</div>':'<div class="empty"><h3>No matching notes</h3><button class="primary" onclick="editNote()">Create a note</button></div>';
+  root.innerHTML=visible.length?'<div class="note-grid">'+visible.map(t=>'<article class="up-note '+noteColor(t)+'"><button class="note-card" data-id="'+esc(t.id)+'" onclick="editNote(this.dataset.id)"><span class="np-card-category">'+esc(noteCategoryName(t))+'</span><strong>'+esc(t.title||'Untitled note')+'</strong>'+(noteBatchInfo(t)?'<div class="meta">Part '+noteBatchInfo(t).index+' of '+noteBatchInfo(t).total+' · '+t.text.length.toLocaleString()+' characters</div>':'')+'<div class="note-preview">'+esc(t.text?t.text.slice(0,240)+(t.text.length>240?'…':''):'Empty note')+'</div><div class="meta">Edited '+esc(dateText(t.updatedAt))+'</div></button><div class="up-card-actions"><button type="button" class="danger ghost" data-id="'+esc(t.id)+'" onclick="deleteNoteCard(this.dataset.id)">Delete</button><button type="button" class="ghost" data-id="'+esc(t.id)+'" onclick="copyNoteText(this.dataset.id)">Copy</button></div></article>').join('')+'</div>':'<div class="empty"><h3>No matching notes</h3><button class="primary" onclick="editNote()">Create a note</button></div>';
 }
+function deleteNoteCard(id){
+  if(view!=='notepad'||$('modal').open||db.items[id]?.type!=='note'||db.items[id].trashedAt)return false;
+  return moveToTrash(id);
+}
+async function copyNoteText(id){
+  const t=db.items[id];
+  if(t?.type!=='note'||t.trashedAt||typeof t.text!=='string')return false;
+  try{
+    if(!navigator.clipboard?.writeText)throw Error('Clipboard unavailable');
+    await navigator.clipboard.writeText(t.text);
+    notify('Copied '+t.text.length.toLocaleString()+' characters');
+    return true;
+  }catch{
+    notify('Unable to copy. Open the note and copy the text manually.');
+    return false;
+  }
+}
+function toggleEditorNoteFlag(key){
+  if(!noteSession||!['pinned','archived'].includes(key)||!flushNote(true))return;
+  const id=noteSession.id,t=db.items[id];
+  if(t?.type!=='note'||t.trashedAt)return;
+  if(recordUpdate({...t,[key]:!t[key]},true)){closeModal();renderNoteList()}
+}
+
 function toggleNoteFlag(id,key){const t=db.items[id];if(t?.type!=='note'||!['pinned','archived'].includes(key))return;if(recordUpdate({...t,[key]:!t[key]},true))renderNoteList()}
 function noteHistory(previous){
   if(!previous)return [];
@@ -1439,7 +1465,7 @@ function editNote(id){
   const existing=id?db.items[id]:null;if(id&&(existing?.type!=='note'||existing.trashedAt))return notify('Note is not available');
   activeId=null;const noteId=id||'note-'+uid(),category=existing?noteCategoryId(existing):validNoteCategory(noteCategoryFilter)?noteCategoryFilter:'';
   noteSession={id:noteId,base:existing?.updatedAt||'',original:existing?{...existing}:null,dirty:false,historyCaptured:false};
-  modal(existing?'Edit note':'New note','<form id="noteForm" class="np-note-form np-plain-note"><div class="formgrid"><div class="field"><label for="noteTitle">Title</label><input id="noteTitle" maxlength="200" value="'+esc(existing?.title||'')+'" placeholder="Untitled note"></div><div class="field"><label for="noteCategory">Category</label><select id="noteCategory"><option value="">Uncategorized</option>'+allNoteCategories().map(c=>'<option value="'+esc(c.id)+'" '+(c.id===category?'selected':'')+'>'+esc(noteCategoryPath(c.id))+'</option>').join('')+'</select></div></div><div class="field"><label for="noteText">Note</label><textarea id="noteText" class="note-editor" maxlength="100000" rows="20" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" placeholder="Write notes or paste code here…"></textarea><div class="split np-plain-status"><div id="noteAutoStatus" class="meta" role="status">Changes save automatically.</div><div id="noteCount" class="meta"></div></div></div><div class="row np-editor-actions"><button class="primary" type="submit">Save & close</button><button type="button" class="ghost" onclick="closeModal()">Close</button>'+(existing?'<button type="button" class="ghost" onclick="showNoteRevisions()">Versions</button><button type="button" class="danger ghost" data-id="'+esc(noteId)+'" onclick="deleteNote(this.dataset.id)">Delete</button>':'')+'</div></form>');
+  modal(existing?'Edit note':'New note','<form id="noteForm" class="np-note-form np-plain-note"><div class="formgrid"><div class="field"><label for="noteTitle">Title</label><input id="noteTitle" maxlength="200" value="'+esc(existing?.title||'')+'" placeholder="Untitled note"></div><div class="field"><label for="noteCategory">Category</label><select id="noteCategory"><option value="">Uncategorized</option>'+allNoteCategories().map(c=>'<option value="'+esc(c.id)+'" '+(c.id===category?'selected':'')+'>'+esc(noteCategoryPath(c.id))+'</option>').join('')+'</select></div></div><div class="field"><label for="noteText">Note</label><textarea id="noteText" class="note-editor" maxlength="100000" rows="20" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" placeholder="Write notes or paste code here…"></textarea><div class="split np-plain-status"><div id="noteAutoStatus" class="meta" role="status">Changes save automatically.</div><div id="noteCount" class="meta"></div></div></div><div class="row np-editor-actions"><button class="primary" type="submit">Save & close</button><button type="button" class="ghost" onclick="closeModal()">Close</button>'+(existing?'<button type="button" class="ghost" onclick="showNoteRevisions()">Versions</button>'+(noteBatchInfo(existing)?'<button type="button" class="ghost" data-id="'+esc(noteId)+'" onclick="openNoteBatch(this.dataset.id)">All parts</button>':'')+'<button type="button" class="danger ghost" data-id="'+esc(noteId)+'" onclick="deleteNote(this.dataset.id)">Delete</button>':'')+'</div>'+(existing?'<details class="np-note-organization"><summary class="meta">Other note actions</summary><div class="row"><button type="button" class="ghost" onclick="toggleEditorNoteFlag(\'pinned\')">'+(existing.pinned?'Unpin':'Pin')+'</button><button type="button" class="ghost" onclick="toggleEditorNoteFlag(\'archived\')">'+(existing.archived?'Unarchive':'Archive')+'</button></div></details>':'')+'</form>');
   $('modal').classList.add('up-full-note');
   $('noteCategory').value=category;
   const editor=$('noteText');editor.value=existing?.text||'';
