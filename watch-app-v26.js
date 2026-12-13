@@ -46,30 +46,73 @@ config.firebase={"apiKey":"AIzaSyAElKsas-xDbhIys7fqWr6K8XivQ63km8Y","authDomain"
 
 
 const TMDB_SHARED_ID='settings-tmdb-catalogue';
+function normalizeMovieKey(value){
+ const key=String(value||'').trim().replace(/^Bearer\s+/i,'');
+ return key.length<=2048&&/^(?:[a-fA-F0-9]{32}|[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.test(key)?key:'';
+}
+function readLegacyMovieKey(){
+ try{return normalizeMovieKey(JSON.parse(window.localStorage.getItem(CONFIG)||'{}')?.tmdb)}catch{return ''}
+}
 function movieCredential(){
-  const shared=db.items[TMDB_SHARED_ID];
-  return shared?.type==='catalogue-config'&&typeof shared.credential==='string'&&shared.credential?shared.credential:(typeof config.tmdb==='string'?config.tmdb:'');
+ const shared=db.items[TMDB_SHARED_ID];
+ return normalizeMovieKey(config.tmdb)||normalizeMovieKey(shared?.credential);
+}
+let movieKeyBusy=false,movieKeyCheck='',movieSearchProblem='';
+function movieErrorMessage(error){
+ if(error?.status===401||error?.status===403)return 'TMDB rejected the key. Check or replace your credential in Settings.';
+ if(error?.status===429)return 'TMDB rate limit reached. Try again later.';
+ return 'TMDB could not be reached. Check the connection and try again.';
+}
+async function tmdbRequestWithKey(key,path,signal){
+ if(!key)throw Error('TMDB key not set');
+ const token=key.length>40;
+ const url='https://api.themoviedb.org/3'+path+(token?'':(path.includes('?')?'&':'?')+'api_key='+encodeURIComponent(key));
+ const response=await fetch(url,{headers:token?{Authorization:'Bearer '+key}:{},cache:'no-store',credentials:'omit',signal});
+ if(!response.ok){const e=Error('TMDB request failed');e.status=response.status;throw e}
+ return response.json();
 }
 function updateMovieCredentialStatus(){
-  const status=$('tmdbSharedStatus');if(!status)return;
-  const shared=db.items[TMDB_SHARED_ID];
-  status.textContent=shared?.type==='catalogue-config'&&shared.credential?(syncVerified?'Shared movie key is saved in Firebase.':'Shared movie key is available on this device; online confirmation pending.'):(movieCredential()?'A local key is available. Save it for all devices below.':'No shared movie key yet.');
+ const status=$('tmdbSharedStatus'),input=$('tmdbKey');if(!status)return;
+ const shared=normalizeMovieKey(db.items[TMDB_SHARED_ID]?.credential),key=movieCredential();
+ status.textContent=movieKeyCheck||(movieKeyBusy?'Checking TMDB connection…':config.tmdb?(config.tmdb===shared?'Saved key loaded.': 'Key available for this session only.'):shared?'Shared movie key is loaded from Firebase.':!hasServerSnapshot?(syncError?'Firebase connection failed; cannot check saved key.':'Checking Firebase for your saved key…'):'No shared movie key found. Enter your TMDB key below.');
+ if(input&&!input.value)input.placeholder=key?'Existing key loaded (hidden)':'Paste TMDB API key or read access token';
 }
+async function configureMovieKey(mode){
+ if(movieKeyBusy||endingDeviceSession)return;
+ const input=$('tmdbKey'),typed=input?.value?.trim(),key=typed?normalizeMovieKey(typed):movieCredential();
+ if(!key){movieKeyCheck='Enter a valid TMDB API key (32 hexadecimal characters) or API read access token.';updateMovieCredentialStatus();return}
+ if(mode==='shared'&&!hasServerSnapshot){movieKeyCheck='Connect to Firebase before saving the shared key.';updateMovieCredentialStatus();return}
+ movieKeyBusy=true;movieKeyCheck='';updateMovieCredentialStatus();
+ try{
+  await tmdbRequestWithKey(key,'/configuration',sessionAbort.signal);
+  if(endingDeviceSession)return;
+  if(mode==='test'){
+   movieKeyCheck='TMDB connection successful. '+(typed?'Select Use this session or Save key for all devices to activate it.':'Your loaded key works.');
+   return;
+  }
+  if(mode==='shared'){
+   const id=TMDB_SHARED_ID;
+   const t={id,type:'catalogue-config',title:'Shared movie catalogue settings',credential:key,updatedAt:now()};
+   if(!await recordUpdate(t,true)){movieKeyCheck='TMDB key works, but Firebase did not confirm the save. Your input has been kept.';return}
+   if(endingDeviceSession)return;
+   const prior=movieCredential();delete config.tmdb;refreshMovieCredential(prior);
+   // Remove any old preference copy only after the replacement is saved online.
+   try{window.localStorage.removeItem(CONFIG)}catch{}
+   movieKeyCheck='TMDB connection successful. Key saved in Firebase for all devices.';
+  }else{
+   const prior=movieCredential();config.tmdb=key;refreshMovieCredential(prior);
+   movieKeyCheck='TMDB connection successful. Key loaded for this session only; nothing was saved locally.';
+  }
+  movieSearchProblem='';searchCache.clear();if(input)input.value='';
+ }catch(e){if(!endingDeviceSession)movieKeyCheck=movieErrorMessage(e)}
+ finally{movieKeyBusy=false;if(!endingDeviceSession)updateMovieCredentialStatus()}
+}
+function saveSharedMovieCredential(){return configureMovieKey('shared')}
 function refreshMovieCredential(previous){
   if(previous===movieCredential())return;
   searchCache.clear();
   if(repairNeedsKey&&movieCredential()){repairNeedsKey=false;repairRan=false;}
   if((view==='discover'||view==='library')&&query.trim()&&$('results'))queueSearch(query,activeCatalogueKind(),true);
-}
-async function saveSharedMovieCredential(){
-  const credential=$('tmdbKey').value.trim()||movieCredential();
-  if(!/^(?:[a-fA-F0-9]{32}|[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.test(credential)||credential.length>2048){notify('Enter a valid TMDB API key or read access token');return false}
-  const id=TMDB_SHARED_ID,previous=db.items[id],deleted=db.deleted[id],old=movieCredential();
-  const t={id,type:'catalogue-config',title:'Shared movie catalogue settings',credential,updatedAt:now()};
-  if(!await recordUpdate(t,true))return false;
-  $('tmdbKey').value='';
-  saveReceipt={id,at:db.items[id].updatedAt,message:'Shared movie key'};
-  updateMovieCredentialStatus();notify('Key saved online');return true;
 }
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const safeUrl=v=>{try{let u=new URL(v);return u.protocol==='https:'?u.href:''}catch{return ''}};
 const now=()=>new Date().toISOString(),uid=()=>globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2), norm=v=>String(v||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
@@ -232,7 +275,7 @@ function renderSuggestions(q,kind,failed=false){
   const n=norm(q);currentResults=[...new Map(currentResults.map(t=>[t.id,t])).values()].sort((a,b)=>titleRank(a,n)-titleRank(b,n));
   const ids=new Set(ownMatches(q,kind).map(t=>t.id));
   const results=currentResults.map((t,i)=>({t,i})).filter(({t})=>!ids.has(match(t)?.id));
-  const extra=kind!=='tv'&&!movieCredential()?'<p class="notice">Movie catalogue unavailable until your shared TMDB key loads or is configured in Settings.</p>':'';
+  const extra=kind==='tv'?'':!movieCredential()?'<p class="notice">'+(hasServerSnapshot?'No movie key is saved. Open Settings to enter your TMDB key.':'Checking Firebase for the saved movie key…')+' <button class="ghost" onclick="go(\'settings\')">Movie settings</button></p>':movieSearchProblem?'<p class="error">'+esc(movieSearchProblem)+' <button class="ghost" onclick="go(\'settings\')">Movie settings</button></p>':'';
   const note='<p id="catalogueSyncNote" class="notice" '+(syncVerified?'hidden':'')+'>Library statuses reflect your locally available records. Online synchronization has not yet been confirmed.</p>';
   const group=(kind,label)=>{const items=results.filter(({t})=>t.type===kind);return items.length?'<section class="panel catalogue-match-panel"><h3>'+label+' <span class="meta">('+items.length+')</span></h3>'+items.map(({t,i})=>resultHTML(t,false,i)).join('')+(kind==='movie'&&moviePage<movieTotalPages?'<button class="ghost" onclick="loadMoreMovies(this)">More movie results</button>':'')+'</section>':''};
   $('results').innerHTML=note+ownResultsHTML(q,kind)+'<div class="catalogue-online-groups">'+group('tv','TV show catalogue')+group('movie','Movie catalogue')+'</div>'+(!results.length?'<p class="muted">No additional catalogue matches. Try another spelling or add manually.</p>':'')+(moviePage<movieTotalPages&&!results.some(({t})=>t.type==='movie')?'<button class="ghost" onclick="loadMoreMovies(this)">More movie results</button>':'')+extra+(failed?'<p class="error">Some catalogue results could not be loaded. Press Search or Enter to retry.</p>':'')+'<div class="row catalogue-end"><button class="ghost" onclick="manual()">+ Add manually</button>'+(view==='library'?'<button class="ghost" onclick="clearLibraryCatalogue()">Back to library</button>':'')+'</div>';
@@ -241,7 +284,11 @@ function clearLibraryCatalogue(){if(view!=='library')return;const input=$('libra
 function refreshActiveSearchResults(){
   if((view==='library'||view==='discover')&&query.trim()&&$('results')&&!catalogueSearching)renderSuggestions(query,activeCatalogueKind(),lastCatalogueFailure);
 }
-async function movieSearch(q,page,signal){const path='/search/movie?include_adult=false&query='+encodeURIComponent(q)+'&page='+page;const k=movieCredential();if(!k)return {results:[],total_pages:0};return k.length>40?getJSON('https://api.themoviedb.org/3'+path,{headers:{Authorization:'Bearer '+k},signal}):getJSON('https://api.themoviedb.org/3'+path+'&api_key='+encodeURIComponent(k),{signal})}
+async function movieSearch(q,page,signal){
+ const key=movieCredential();if(!key)return {results:[],total_pages:0};
+ try{const result=await tmdbRequestWithKey(key,'/search/movie?include_adult=false&query='+encodeURIComponent(q)+'&page='+page,signal);movieSearchProblem='';return result}
+ catch(e){if(!signal?.aborted&&!endingDeviceSession)movieSearchProblem=movieErrorMessage(e);throw e}
+}
 async function discover(q,kind,seq=searchSeq){if(!searchAlive(seq)||!q)return;const key=kind+'|'+q.toLowerCase()+'|'+(movieCredential()?'movies':'tv'),cached=searchCache.get(key);if(cached&&Date.now()-cached.at<120000){currentResults=cached.results.slice();moviePage=cached.page;movieTotalPages=cached.pages;renderSuggestions(q,kind);return}const controller=new AbortController();searchController=controller;const jobs=[];if(kind!=='movie')jobs.push(getJSON('https://api.tvmaze.com/search/shows?q='+encodeURIComponent(q),{signal:controller.signal}).then(a=>({results:a.map(({show})=>mazeResult(show))})));if(kind!=='tv'&&movieCredential())jobs.push(movieSearch(q,1,controller.signal).then(a=>({results:a.results.map(movieResult),page:1,pages:Math.min(a.total_pages||0,500)})));const res=await Promise.allSettled(jobs);if(!searchAlive(seq)||controller.signal.aborted)return;currentResults=[];moviePage=movieTotalPages=0;for(const r of res)if(r.status==='fulfilled'){currentResults.push(...r.value.results);if(r.value.page){moviePage=r.value.page;movieTotalPages=r.value.pages}}const failed=res.some(r=>r.status==='rejected');if(!failed){searchCache.set(key,{at:Date.now(),results:currentResults.slice(),page:moviePage,pages:movieTotalPages});if(searchCache.size>60)searchCache.delete(searchCache.keys().next().value)}renderSuggestions(q,kind,failed)}
 async function loadMoreMovies(button){const seq=searchSeq,q=query,kind=activeCatalogueKind(),page=moviePage+1;if(page>movieTotalPages)return;button.disabled=true;try{const result=await movieSearch(q,page,searchController?.signal);if(!searchAlive(seq))return;moviePage=page;currentResults.push(...result.results.map(movieResult));renderSuggestions(q,kind)}catch(e){if(searchAlive(seq)){button.disabled=false;notify('Could not load more results. Try again.')}}}
 const bulkWatchBusy=new Set();
@@ -1803,6 +1850,18 @@ async function eraseOldLocalCopies(){
 async function checkLegacyCopies(){
  if(!hasServerSnapshot)return;
  const rows=await readOldRows();
+ const oldKey=readLegacyMovieKey()||normalizeMovieKey(rows.find(r=>r.id===TMDB_SHARED_ID&&!r.deletedAt)?.item?.credential);
+ if(oldKey&&!movieCredential()){
+  // An older key may still be present on another device. Use it only in RAM.
+  const prior=movieCredential();config.tmdb=oldKey;refreshMovieCredential(prior);
+  movieKeyCheck='Recovered an older key for this session. Test it or save it explicitly in Settings.';
+  legacyStatus='An older movie key was found. Old storage has been retained until you save the key online or explicitly clear old browser copies.';
+  updateLegacyStatus();updateMovieCredentialStatus();return;
+ }
+ if(oldKey&&!normalizeMovieKey(db.items[TMDB_SHARED_ID]?.credential)){
+  legacyStatus='An older movie key is not yet saved online. Old storage has been retained to avoid losing it.';
+  updateLegacyStatus();return;
+ }
  const uncertain=rows.filter(r=>!cloudRows.has(r.id)?!!r.item&&!r.item.trashedAt:WatchCloud.stamp(r)>WatchCloud.stamp(cloudRows.get(r.id))).length;
  if(uncertain){legacyStatus=uncertain+' older browser record(s) may be unsynced or already deleted online. They have not been uploaded or erased. Review before clearing old copies.';updateLegacyStatus();return}
  await eraseOldLocalCopies();
@@ -1834,7 +1893,7 @@ function renderSettings(){
  '<section class="panel"><h2>Cloud-only storage</h2><p class="muted">Notes, library and watch history save directly to Firebase. No persistent local library or backups. Closing or reloading discards working memory. Internet is required to save or load.</p><p class="notice">Cleanup buttons take effect immediately. Clear old browser copies also removes any unsynced older local records. Removing old trash and versions keeps current notes and active viewing history.</p><p id="legacyCleanupStatus" class="meta" role="status">'+esc(legacyStatus)+'</p><div class="row" style="margin-top:12px"><button onclick="clearLegacyCopies()">Clear old browser copies</button><button class="danger" onclick="cleanHistoricalCloudData()">Remove old trash and versions</button></div></section>'+
  '<section class="panel"><h3>Automatic memory clearing</h3><p class="muted">Clear the displayed library and any open notes after inactivity. No popup; unsaved text is discarded. Resume loads a fresh session. Note text is retrieved only when opened or copied.</p><label for="idleChoice">Clear after</label><select id="idleChoice" onchange="setIdleMinutes(this.value)">'+idleOptions.map(n=>'<option value="'+n+'" '+(n===idleMinutes?'selected':'')+'>'+(n?n+' minute'+(n===1?'':'s'):'Never automatically')+'</option>').join('')+'</select><div class="row" style="margin-top:12px"><button onclick="clearSession()">Clear session now</button></div><p class="notice">Only the timeout setting is kept in the URL. Clipboard and downloaded files are separate. Deletion and clearing actions run without confirmation; wait for the online save status before leaving.</p></section>'+
  '<section class="panel"><h3>Account and privacy</h3><p class="muted">Google sign-in alone does not protect the public database. Publish owner-only rules in Firebase to make it private and permit actual document deletion.</p>'+(account?'<p>Signed in for this page only: '+esc(account.email||'Google account')+'</p><p class="meta">Firebase UID: '+esc(account.uid)+'</p><button onclick="secureSignOut()">Sign out</button>':'<button onclick="secureSignIn()">Sign in with Google</button>')+'</section>'+
- '<section class="panel"><h3>Movie catalogue</h3><p class="muted">The shared TMDB credential is saved in Firebase.</p><div class="field"><label for="tmdbKey">TMDB credential</label><input id="tmdbKey" type="password" placeholder="Paste TMDB key or read access token" autocomplete="off"></div><button class="primary" onclick="saveSharedMovieCredential()">Save key for all devices</button><p class="notice" id="tmdbSharedStatus"></p></section>'+
+ '<section class="panel"><h3>Movie catalogue</h3><p class="muted">A saved key remains hidden in this field. Test the connection to check whether it works. Saving for all devices stores the credential in Firebase; until owner-only rules are deployed, it may be publicly readable. Use this session to avoid saving a new credential.</p><p class="notice" id="tmdbSharedStatus" role="status"></p><div class="field"><label for="tmdbKey">TMDB credential</label><input id="tmdbKey" type="password" placeholder="Paste TMDB API key or read access token" autocomplete="off" spellcheck="false"></div><div class="row"><button onclick="configureMovieKey(\'test\')">Test connection</button><button onclick="configureMovieKey(\'session\')">Use this session</button><button class="primary" onclick="saveSharedMovieCredential()">Save key for all devices</button></div></section>'+
  '<section class="panel"><h3>Library sections</h3><div class="up-checks">'+[['summary','Library overview'],['continue','Continue watching'],['pinned','Pinned titles section']].map(([k,l])=>'<label><input type="checkbox" '+(prefs[k]?'checked':'')+' onchange="setWorkspacePref(\''+k+'\',this.checked)">'+l+'</label>').join('')+'</div></section>'+
  '<section class="panel"><h3>Customize navigation</h3>'+[...navs].sort((a,b)=>(prefs.order.indexOf(a[0])<0?999:prefs.order.indexOf(a[0]))-(prefs.order.indexOf(b[0])<0?999:prefs.order.indexOf(b[0]))).map(([v,l])=>'<div class="historyline"><label class="grow up-checkline"><input type="checkbox" '+(!prefs.hiddenNav.includes(v)?'checked':'')+' '+(v==='settings'?'disabled':'')+' onchange="toggleNav(\''+v+'\',this.checked)">'+esc(l)+'</label><button onclick="moveNav(\''+v+'\',-1)">Up</button><button onclick="moveNav(\''+v+'\',1)">Down</button></div>').join('')+'</section>'+
  '<section class="panel"><h3>Keyboard shortcuts</h3><p>Alt + L Library · Alt + S Search · Alt + N or Alt + M Notepad · Alt + C Calendar · Alt + G Global search · Alt + F Full screen</p><p class="notice">Appearance and navigation preferences last for this page only.</p></section>';
@@ -1845,7 +1904,7 @@ function stopDeviceSession(){
  clearTimeout(syncTimer);clearTimeout(catalogueTimer);clearTimeout(autosaveTimer);
  if(unsub){unsub();unsub=null}
  if(cloud?.auth){try{cloud.authmod.signOut(cloud.auth).catch(()=>{})}catch{}}cloud=null;
- noteSession=null;bulkNoteSession=null;db={items:{},deleted:{}};cloudRows.clear();ephemeralPreferences.clear();
+ noteSession=null;bulkNoteSession=null;delete config.tmdb;movieKeyCheck='';movieSearchProblem='';db={items:{},deleted:{}};cloudRows.clear();ephemeralPreferences.clear();
 }
 function repaintRemote(){
   if(endingDeviceSession)return;
