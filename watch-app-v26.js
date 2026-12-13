@@ -28,7 +28,7 @@ function clearSession(){
  if(endingDeviceSession)return;
  const u=new URL(location.href);u.searchParams.set('cleared','1');
  stopDeviceSession();
- for(const id of ['main','modalBody','modalTitle','modalNotice','toast','nav','headerAction','cloudState','workspaceSync','currentSection']){const el=$(id);if(el)el.replaceChildren()}
+ for(const id of ['main','modalBody','modalTitle','modalNotice','actionStatus','nav','headerAction','cloudState','workspaceSync','currentSection']){const el=$(id);if(el)el.replaceChildren()}
  $('menuStrip').style.display='none';if($('modal').open)$('modal').close();if($('navigationDrawer').open)$('navigationDrawer').close();
  showClearedSession();location.replace(u.href);
 }
@@ -39,7 +39,7 @@ function showClearedSession(){
 function resumeSession(){const u=new URL(location.href);u.searchParams.delete('cleared');location.replace(u.href)}
 
 const $=id=>document.getElementById(id), KEY='watch-history-v1', CONFIG='watch-history-config-v1';
-let db={items:{},deleted:{}},config={},view='library',filter='all',query='',sort='recent',activeId=null,searchSeq=0,cloud=null,unsub=null,user=null,syncError='',syncVerified=false,syncBusy=false,pendingWrites=0,syncLast='',installPrompt=null,toastTimer;
+let db={items:{},deleted:{}},config={},view='library',filter='all',query='',sort='recent',activeId=null,searchSeq=0,cloud=null,unsub=null,user=null,syncError='',syncVerified=false,syncBusy=false,pendingWrites=0,syncLast='',installPrompt=null;
 try{config=JSON.parse(deviceStorage.getItem(CONFIG)||'{}')}catch(e){} if(!config||typeof config!=='object'||Array.isArray(config))config={};
 // Public Firebase web application configuration; access is enforced by Firebase Auth and Firestore rules.
 config.firebase={"apiKey":"AIzaSyAElKsas-xDbhIys7fqWr6K8XivQ63km8Y","authDomain":"watch-history-31e22.firebaseapp.com","projectId":"watch-history-31e22","storageBucket":"watch-history-31e22.firebasestorage.app","messagingSenderId":"832131698577","appId":"1:832131698577:web:83e3fc7e0197bac8169430"};
@@ -119,7 +119,15 @@ async function deleteLocalRecord(id,expected){
   delete draft.items[id];delete draft.deleted[id];
  });return result.ok;
 }
-function notify(s){if(endingDeviceSession)return;const toast=$('toast'),inside=$('modalNotice'),target=$('modal').open&&inside?inside:toast;toast.classList.add('hidden');if(inside)inside.classList.add('hidden');target.textContent=s;target.classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>{toast.classList.add('hidden');if(inside)inside.classList.add('hidden')},3200)}
+// Status feedback is ordinary inline text, never a floating toast or native dialog.
+function clearActionStatus(){const el=$('actionStatus');if(el){el.textContent='';el.classList.add('hidden')}}
+function notify(s){
+ if(endingDeviceSession)return;
+ const inline=$('actionStatus'),inside=$('modalNotice'),target=$('modal').open&&inside?inside:inline;
+ if(!target)return;
+ target.textContent=String(s??'');target.classList.toggle('hidden',!target.textContent);
+}
+
 let saveReceipt=null;
 function copyTitle(id){return JSON.parse(JSON.stringify(db.items[id]))}
 async function save(t,{close=true,message='Changes'}={}){
@@ -143,7 +151,7 @@ function outsideNavigation(e){const d=$('navigationDrawer'),r=d.getBoundingClien
 $('navigationDrawer').addEventListener('pointerdown',e=>{navBackdropStart=outsideNavigation(e)});
 $('navigationDrawer').addEventListener('pointercancel',()=>{navBackdropStart=false});
 $('navigationDrawer').addEventListener('click',e=>{if(navBackdropStart&&outsideNavigation(e))closeNavigation();navBackdropStart=false});
-function go(v){if(endingDeviceSession)return;closeNavigation();cancelSearch();filtersExpanded=false;view=v;query='';render();showMenuStrip();window.scrollTo(0,0);lastNavScroll=0;navScrollDistance=0;navScrollDirection=0;if(v==='notepad')scheduleSync(0)}
+function go(v){if(endingDeviceSession)return;clearActionStatus();closeNavigation();cancelSearch();filtersExpanded=false;view=v;query='';render();showMenuStrip();window.scrollTo(0,0);lastNavScroll=0;navScrollDistance=0;navScrollDirection=0;if(v==='notepad')scheduleSync(0)}
 function old_render(){$('nav').innerHTML=navs.map(([v,label])=>`<button class="${view===v?'active':''}" ${view===v?'aria-current="page"':''} onclick="go('${v}')"><span>${label}</span><span class="nav-chevron" aria-hidden="true">›</span></button>`).join('');$('currentSection').textContent=navs.find(([v])=>v===view)?.[1]||'Library';$('cloudState').textContent=cloudStatus();if(view==='library')renderLibrary();else if(view==='discover')renderDiscover();else if(view==='history')renderHistory();else if(view==='statistics')renderStatistics();else if(view==='notepad')renderNotepad();else renderSettings()}
 function syncPanel(){
  if(localSaveError)return '<div class="panel" role="alert"><strong>Cloud save failed</strong><p class="error">'+esc(localSaveError)+'</p></div>';
@@ -331,15 +339,15 @@ function queueCatalogue(delay=1200){if(!storageReady||!hasServerSnapshot||ending
 async function updateCatalogue(id,force=false){if(refreshingTitles.has(id)||navigator.onLine===false)return false;const original=db.items[id];if(!original||disposableImportedTitle(original)||original.source!=='maze'||!original.externalId||(!force&&catalogueChecks[id]>Date.now()))return false;refreshingTitles.add(id);try{const base='https://api.tvmaze.com/shows/'+encodeURIComponent(original.externalId),show=await getJSON(base+'?embed=episodes'),list=show?._embedded?.episodes;if(!Array.isArray(list))throw Error('Episode list unavailable');let premieres=null;try{let seasons=await getJSON(base+'/seasons');if(Array.isArray(seasons))premieres=Object.fromEntries(seasons.filter(s=>Number.isInteger(s.number)&&s.premiereDate).map(s=>[s.number,s.premiereDate]))}catch(e){/* episode dates remain available if season endpoint fails */}const latest=db.items[id];if(!latest||latest.externalId!==original.externalId)return false;if(!list.length&&episodes(latest).length)throw Error('Empty catalogue, keeping existing episodes');const next=copyTitle(id);applyCatalogue(next,show,list,premieres,true);if(JSON.stringify(next)!==JSON.stringify(latest)){if(!await recordUpdate(next,true))throw Error('Unable to save catalogue');if(view==='library'&&$('cards')&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary()}rememberCatalogue(id);checkReleaseAlerts();return true}catch(e){rememberCatalogue(id,/429/.test(e.message)?60000:5*60000);return false}finally{refreshingTitles.delete(id)}}
 async function refreshCatalogue(){if(catalogueBusy||repairBusy||navigator.onLine===false||document.visibilityState==='hidden')return;catalogueBusy=true;try{const ids=all().filter(t=>t.source==='maze'&&!disposableImportedTitle(t)&&(!catalogueChecks[t.id]||catalogueChecks[t.id]<=Date.now())).map(t=>t.id);for(const id of ids){if(repairBusy||navigator.onLine===false||document.visibilityState==='hidden')break;await updateCatalogue(id);await new Promise(resolve=>setTimeout(resolve,1200))}}finally{catalogueBusy=false}}
 
-function modal(title,html){$('modalTitle').textContent=title;$('modalBody').innerHTML=html;if(!$('modal').open)$('modal').showModal()}
-function old_closeModal(){addingTitleId=null;activeId=null;const dialog=$('modal');if(dialog.open)dialog.close();$('modalBody').innerHTML='';$('modalNotice')?.classList.add('hidden')};$('modal').addEventListener('close',()=>{if(!$('modal').open){activeId=null;addingTitleId=null}});
+function modal(title,html){clearActionStatus();const notice=$('modalNotice');if(notice){notice.textContent='';notice.classList.add('hidden')} $('modalTitle').textContent=title;$('modalBody').innerHTML=html;if(!$('modal').open)$('modal').showModal()}
+function old_closeModal(){addingTitleId=null;activeId=null;const dialog=$('modal');if(dialog.open)dialog.close();$('modalBody').innerHTML='';const notice=$('modalNotice');if(notice){notice.textContent='';notice.classList.add('hidden')}};$('modal').addEventListener('close',()=>{if(!$('modal').open){activeId=null;addingTitleId=null}});
 let backdropStart=false;
 function outsideDialog(e){const d=$('modal'),r=d.getBoundingClientRect();return e.target===d&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)}
 $('modal').addEventListener('pointerdown',e=>{backdropStart=outsideDialog(e)});
 $('modal').addEventListener('pointercancel',()=>{backdropStart=false});
 $('modal').addEventListener('click',e=>{if(backdropStart&&outsideDialog(e))closeModal();backdropStart=false});
 function manual(){activeId=null;modal('Add a title',`<form id="manualForm"><div class="field"><label for="mtitle">Title</label><input id="mtitle" value="${esc(query)}" required></div><div class="formgrid"><div class="field"><label for="mtype">Type</label><select id="mtype" onchange="$('manualSeason').classList.toggle('hidden',this.value==='movie')"><option value="tv">TV show</option><option value="movie">Movie</option></select></div><div class="field"><label for="myear">Release year (optional)</label><input id="myear" type="number" min="1880" max="2200"></div></div><div id="manualSeason" class="field"><label for="mcounts">Episode count per season (optional)</label><input id="mcounts" placeholder="e.g. 10, 8, 12"><small>Season 1: 10 episodes, Season 2: 8, Season 3: 12. Add or edit seasons later.</small></div><button class="primary" type="submit">Save title</button></form>`);$('manualForm').onsubmit=e=>{e.preventDefault();let t={id:'manual-'+uid(),source:'manual',title:$('mtitle').value.trim(),type:$('mtype').value,year:$('myear').value,seasons:{},addedAt:now(),aliases:[],notes:'',rating:'',status:'watchlist'};if(!t.title)return;let existing=match(t);if(existing){openDetail(existing.id);notify('Already in your library');return}if(t.type==='tv'&&$('mcounts').value.trim()){let nums=$('mcounts').value.split(',').map(x=>Number(x.trim()));if(nums.some(x=>!Number.isInteger(x)||x<1||x>500)||nums.length>100){notify('Enter valid episode counts (1–500 per season)');return}nums.forEach((n,i)=>makeSeason(t,i+1,n))}saveNewTitle(t)}}
-function makeSeason(t,n,count){let prev=t.seasons[n]?.episodes||[];if(prev.slice(count).some(e=>e.watched)&&!confirm('Reducing the episode count removes watched records beyond that count. Continue?'))return false;t.seasons[n]={number:n,episodes:Array.from({length:count},(_,i)=>prev[i]||{id:'manual-'+uid(),season:n,number:i+1,title:'Episode '+(i+1),airdate:'',watched:null})};return true}
+function makeSeason(t,n,count){let prev=t.seasons[n]?.episodes||[];t.seasons[n]={number:n,episodes:Array.from({length:count},(_,i)=>prev[i]||{id:'manual-'+uid(),season:n,number:i+1,title:'Episode '+(i+1),airdate:'',watched:null})};return true}
 let addingTitleId=null;
 async function saveNewTitle(t){const previousView=view,previousQuery=query,previousFilter=filter;view='library';query='';filter='all';filtersExpanded=false;if(!await save(t,{close:false,message:'Title'})){view=previousView;query=previousQuery;filter=previousFilter;return false}addingTitleId=t.id;openDetail(t.id);notify('Title saved. You can now log your viewing progress.');return true}
 function openDetail(id){if(addingTitleId&&addingTitleId!==id)addingTitleId=null;activeId=id;renderDetail(id)}
@@ -348,7 +356,7 @@ function old_renderDetail(id,preserve=false){let t=db.items[id];if(!t)return clo
 function seasonHTML(t,s,opened){let w=s.episodes.filter(e=>e.watched).length,tot=s.episodes.length,a=s.episodes.filter(available).length;return `<details class="season" data-season="${s.number}" ${opened.includes(String(s.number))?'open':''}><summary><div class="grow"><strong>Season ${s.number}</strong><div class="meta">${w} of ${tot} episodes watched${a<tot?' · '+(tot-a)+' upcoming':''}</div></div><span class="tag ${w===tot&&tot?'':'neutral'}">${w===tot&&tot?'Watched':w?'In progress':'Not watched'}</span></summary><div class="seasonbody"><div class="row"><button class="primary" onclick="markSeason('${esc(t.id)}',${s.number},true)">Mark released episodes watched</button><button class="ghost" onclick="seasonDate('${esc(t.id)}',${s.number})">Past date</button>${w?`<button class="ghost" onclick="markSeason('${esc(t.id)}',${s.number},false)">Clear season</button>`:''}</div>${s.episodes.sort((a,b)=>a.number-b.number).map(e=>`<div class="episode"><input type="checkbox" aria-label="Mark season ${e.season} episode ${e.number} watched" ${e.watched?'checked':''} ${!available(e)&&!e.watched?'disabled':''} onchange="toggleEpisode('${esc(t.id)}','${esc(e.id)}',this.checked)"><div class="grow"><strong>E${String(e.number).padStart(2,'0')} · ${esc(e.title)}</strong><div class="meta">${e.watched?esc(dateText(e.watched.at)):!available(e)?'Upcoming · '+(e.airdate?esc(e.airdate):'Date not announced'):e.airdate?'Aired '+esc(e.airdate):'Not watched'}</div></div>${available(e)||e.watched?`<button class="ghost" onclick="editDate('${esc(t.id)}','${esc(e.id)}')">${e.watched?'Edit date':'Date'}</button>`:''}</div>`).join('')}</div></details>`}
 function toggleEpisode(id,eid,on){let t=copyTitle(id),e=episodes(t).find(e=>e.id===eid);if(!e)return;e.watched=on?{at:now()}:null;save(t,{close:false,message:'Episode progress'})}
 function toggleMovie(id){let t=copyTitle(id);t.movieWatched=t.movieWatched?null:{at:now()};save(t,{close:false,message:'Movie progress'})}
-function markSeason(id,n,on){let t=copyTitle(id),s=t.seasons[n];if(!on&&!confirm('Clear the watched history for this season?'))return;let stamp=now();s.episodes.forEach(e=>{if(on){if(available(e)&&!e.watched)e.watched={at:stamp}}else e.watched=null});save(t,{close:false,message:'Season progress'})}
+function markSeason(id,n,on){let t=copyTitle(id),s=t.seasons[n];let stamp=now();s.episodes.forEach(e=>{if(on){if(available(e)&&!e.watched)e.watched={at:stamp}}else e.watched=null});save(t,{close:false,message:'Season progress'})}
 function dateForm(id,eid,season){let t=db.items[id],e=eid==='movie'?t:episodes(t).find(e=>e.id===eid),prev=eid==='movie'?t.movieWatched:e?.watched;activeId=null;modal(season?'Log past season':'Viewing date',`<form id="dateForm"><p class="muted">${season?'Apply one viewing date to unmarked, released episodes in this season. Existing dates are preserved.':'Choose the actual viewing date and time, or mark the date as unknown.'}</p><div class="field"><label for="watchedDate">Date and time (your device time zone)</label><input type="datetime-local" id="watchedDate" value="${localDT(prev?.at||new Date())}" max="${localDT()}"></div><div class="row"><button type="submit" class="primary">Save date</button><button type="button" onclick="applyDate('${esc(id)}','${esc(eid||'')}',${season||0},null)">Date unknown</button><button type="button" class="ghost" onclick="openDetail('${esc(id)}')">Back</button></div></form>`);$('dateForm').onsubmit=ev=>{ev.preventDefault();let d=$('watchedDate').value;if(!d||new Date(d)>new Date()){notify('Choose a valid past date');return}applyDate(id,eid,season,new Date(d).toISOString())}}
 function editDate(id,eid){dateForm(id,eid,0)}function seasonDate(id,n){dateForm(id,'',n)}function applyDate(id,eid,season,at){let t=copyTitle(id);if(season)t.seasons[season].episodes.forEach(e=>{if(available(e)&&!e.watched)e.watched={at}});else if(eid==='movie')t.movieWatched={at};else{let e=episodes(t).find(e=>e.id===eid);if(e)e.watched={at}}saveViewingEdit(t,'Viewing record')}
 function seasonEditor(id){let t=copyTitle(id);activeId=null;modal('Add or edit a season',`<form id="seasonForm"><div class="field"><label for="snum">Season number</label><input id="snum" type="number" min="1" max="999" required value="${Math.max(0,...Object.keys(t.seasons).map(Number))+1}" onchange="$('scount').value=db.items['${esc(id)}'].seasons[this.value]?.episodes.length||''"></div><div class="field"><label for="scount">Total episodes in this season</label><input id="scount" type="number" min="1" max="500" required></div><div class="row"><button class="primary">Save season</button><button type="button" class="ghost" onclick="openDetail('${esc(id)}')">Back</button></div></form>`);$('seasonForm').onsubmit=e=>{e.preventDefault();if(makeSeason(t,Number($('snum').value),Number($('scount').value))){saveViewingEdit(t,'Season')}}}
@@ -822,8 +830,7 @@ async function recordUpdate(t,quiet=false){
 }
 async function moveToTrash(id){
  const t=db.items[id];if(!t||t.trashedAt)return false;
- // Notepad deletes immediately; retain the unrelated watch-history confirmation.
- if(t.type!=='note'&&!confirm('Permanently delete "'+t.title+'"? There is no undo.'))return false;
+ // An explicit Delete action proceeds without a confirmation dialog.
  if(!await deleteLocalRecord(id,t))return false;
  if(noteSession?.id===id){noteSession=null;clearTimeout(autosaveTimer)}
  await closeModal();render();notify('Deleted online');return true;
@@ -846,7 +853,7 @@ function renameCollection(id){
   modal('Rename collection','<form id="collectionForm"><div class="field"><label for="collectionName">Name</label><input id="collectionName" maxlength="80" value="'+esc(c.title)+'" required></div><button class="primary">Save</button></form>');
   $('collectionForm').onsubmit=async e=>{e.preventDefault();const title=$('collectionName').value.trim(),latest=db.items[id];if(!latest||!title||collections().some(x=>x.id!==id&&x.title.toLowerCase()===title.toLowerCase()))return notify('Choose a unique collection name');if(await recordUpdate({...latest,title},true)){closeModal();render();notify('Collection renamed')}};
 }
-async function deleteCollection(id){const c=db.items[id];if(c?.type!=='collection'||!confirm('Delete this collection? Titles will be kept.'))return;if(!await deleteLocalRecord(id,c))return;if(collectionFilter===id)collectionFilter='';render()}
+async function deleteCollection(id){const c=db.items[id];if(c?.type!=='collection')return;if(!await deleteLocalRecord(id,c))return;if(collectionFilter===id)collectionFilter='';render()}
 function openCollection(id){collectionFilter=id;filter='all';go('library')}
 function renderCollections(){
   $('main').innerHTML=renderPageHeader('','Collections','','<button class="primary" onclick="createCollection()">+ Collection</button>')+'<div class="up-tiles">'+(collections().map(c=>'<div class="panel"><h3>'+esc(c.title)+'</h3><p class="muted">'+all().filter(t=>collectionIds(t).includes(c.id)).length+' titles</p><div class="row"><button class="primary" data-id="'+esc(c.id)+'" onclick="openCollection(this.dataset.id)">Open</button><button data-id="'+esc(c.id)+'" onclick="renameCollection(this.dataset.id)">Rename</button><button class="danger ghost" data-id="'+esc(c.id)+'" onclick="deleteCollection(this.dataset.id)">Delete</button></div></div>').join('')||'<div class="empty">Create a collection, then assign titles from their details.</div>')+'</div>';
@@ -1598,7 +1605,7 @@ function renderBatchActions(anchorId){
   const detail=result.ok?result.rows.length+' / '+info.total+' parts available'+(result.characters===null?' · contents on demand':' · '+result.characters.toLocaleString()+' characters'):result.available!==undefined?result.available+' / '+info.total+' parts available':'';
   const missing=result.missing?.length?'<p class="muted">Missing parts: '+esc(result.missing.slice(0,30).join(', ')+(result.missing.length>30?', …':''))+'</p>':'';
   const changed=result.ok&&result.characters!==null&&result.characters!==info.originalLength?'<p class="notice">The current combined character count differs from the original import. Export includes your latest edits.</p>':'';
-  return '<div class="np-batch-summary"><h3>'+esc(info?.name||'Imported notes')+'</h3><p class="meta">'+esc(detail)+'</p>'+(info?'<p class="meta">File: '+esc(info.filename)+'</p>':'')+(result.ok?'<p class="muted">Combines the current contents in original part-number order, without extra separators.</p>':'<p class="error">'+esc(result.error)+'</p>')+missing+changed+'<div class="row"><button class="primary" data-id="'+esc(anchorId)+'" onclick="copyNoteBatch(this.dataset.id)" '+(!result.ok?'disabled':'')+'>Copy all parts</button><button data-id="'+esc(anchorId)+'" onclick="downloadNoteBatch(this.dataset.id)" '+(!result.ok?'disabled':'')+'>Download combined file</button><button class="ghost" data-id="'+esc(anchorId)+'" onclick="refreshNoteBatch(this.dataset.id)">Refresh</button><button class="ghost" onclick="closeModal()">Close</button></div><div class="meta" id="noteBatchStatus" role="status"></div></div>';
+  return '<div class="np-batch-summary"><h3>'+esc(info?.name||'Imported notes')+'</h3><p class="meta">'+esc(detail)+'</p>'+(info?'<p class="meta">File: '+esc(info.filename)+'</p>':'')+(result.ok?'<p class="muted">Combines the current contents in original part-number order, without extra separators. Downloading creates a file on this device; copying uses the system clipboard.</p>':'<p class="error">'+esc(result.error)+'</p>')+missing+changed+'<div class="row"><button class="primary" data-id="'+esc(anchorId)+'" onclick="copyNoteBatch(this.dataset.id)" '+(!result.ok?'disabled':'')+'>Copy all parts</button><button data-id="'+esc(anchorId)+'" onclick="downloadNoteBatch(this.dataset.id)" '+(!result.ok?'disabled':'')+'>Download combined file</button><button class="ghost" data-id="'+esc(anchorId)+'" onclick="refreshNoteBatch(this.dataset.id)">Refresh</button><button class="ghost" onclick="closeModal()">Close</button></div><div class="meta" id="noteBatchStatus" role="status"></div></div>';
 }
 async function openNoteBatch(anchorId){
   if(noteSession&&!await flushNote(true))return;
@@ -1626,7 +1633,6 @@ async function copyNoteBatch(anchorId){
 }
 async function downloadNoteBatch(anchorId){
  const result=collectNoteBatch(anchorId,false);if(!result.ok){notify(result.error);refreshNoteBatch(anchorId);return}
- if(!confirm('Download a file to this device? It will remain until you delete it.'))return;
  try{
   const rows=await fetchBatchBodies(result);if(endingDeviceSession)return;
   const url=URL.createObjectURL(new Blob(noteBatchBlobParts(rows),{type:'application/octet-stream'})),a=document.createElement('a');a.href=url;a.download=cleanBulkFilename(result.info.filename);a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -1684,15 +1690,31 @@ async function flushNote(interactive=false){
   if(noteSession===session&&session.dirty){if(interactive)return flushNote(true);clearTimeout(autosaveTimer);autosaveTimer=setTimeout(()=>flushNote(false),500)}
   return true;
 }
+function showNoteConflict(session){
+ if(noteSession!==session||endingDeviceSession)return;
+ const status=$('noteAutoStatus');if(!status)return;
+ status.textContent='Changed or deleted on another device. Your draft has not overwritten the online note.';
+ const actions=document.createElement('span');actions.className='inline-conflict-actions';
+ const copy=document.createElement('button');copy.type='button';copy.className='ghost';copy.textContent='Save as new note';
+ copy.onclick=async()=>{
+  if(noteSession!==session||session.saving||endingDeviceSession)return;
+  session.id='note-'+uid();session.base='';session.original=null;session.historyCaptured=false;session.dirty=true;
+  if(await flushNote(true))await closeModal();
+ };
+ const discard=document.createElement('button');discard.type='button';discard.className='ghost';discard.textContent='Discard draft';
+ discard.onclick=()=>{
+  if(noteSession!==session||session.saving||endingDeviceSession)return;
+  session.rawText='';session.displayText='';session.original=null;session.dirty=false;closeModal();
+ };
+ actions.append(copy,discard);status.append(actions);
+}
 async function saveNoteDraft(s,interactive){
   const title=$('noteTitle').value.trim()||'Untitled note',display=$('noteText').value,text=display===s.displayText?s.rawText:display,selected=$('noteCategory').value,categoryId=validNoteCategory(selected)?selected:'',color=noteColor(s.original),version=s.editVersion;
   if(text.length>100000){$('noteAutoStatus').textContent='Note exceeds 100,000 characters. Shorten it before saving.';if(interactive)notify('Maximum 100,000 characters per note');return false}
   if(!text.trim()&&title==='Untitled note'&&!db.items[s.id]){s.dirty=false;return true}
   let old=db.items[s.id];
   if((old?.updatedAt||'')!==s.base||db.deleted[s.id]&&db.deleted[s.id]>s.base){
-    $('noteAutoStatus').textContent='Changed on another device. Use Save & close to save a separate copy.';
-    if(!interactive||!confirm('This note changed on another device. Save your draft as a separate note?'))return false;
-    s.id='note-'+uid();s.base='';old=null;s.historyCaptured=false;
+    showNoteConflict(s);return false;
   }
   // No stored previous versions.
   $('noteAutoStatus').textContent='Saving to Firebase…';
@@ -1707,7 +1729,7 @@ async function saveNoteDraft(s,interactive){
 async function closeModal(){
   if(noteLoading){noteOpenSequence++;noteReadAbort?.abort();noteReadAbort=null;noteLoading=false;old_closeModal();return true}
   if(bulkNoteSession?.saving)return false;
-  if(bulkNoteSession&&$('bulkNoteText')&&(bulkNoteSession.reading||bulkText().length)&&!confirm('Discard this unsaved bulk import?'))return;
+  // Closing an unsaved bulk import discards its in-memory draft immediately.
   bulkNoteSession=null;
   if(noteSession&&$('noteText')&&!await flushNote(true))return false;
   const editor=$('noteText');if(editor)editor.value='';if(noteSession){noteSession.rawText='';noteSession.displayText='';noteSession.original=null}
@@ -1758,14 +1780,12 @@ async function checkLegacyCopies(){
 }
 async function clearLegacyCopies(){
  if(!hasServerSnapshot)return notify('Connect to Firebase before clearing old copies.');
- if(!confirm('Erase old local Watch History records and backups? Any unsynced older records will be lost. Firebase records will not be changed.'))return;
  try{await eraseOldLocalCopies();notify('Old local copies cleared')}catch(e){legacyStatus='Cleanup failed: '+String(e.message||e);updateLegacyStatus()}
 }
 async function cleanHistoricalCloudData(){
  if(!hasServerSnapshot||localSaving)return notify('Connect to Firebase first.');
  const trash=Object.values(db.items).filter(t=>t.trashedAt),versions=Object.values(db.items).filter(t=>!t.trashedAt&&t.type==='note');
  if(!trash.length&&!versions.length&&!Object.keys(db.deleted).length)return notify('No old trash or note versions found.');
- if(!confirm('Permanently erase '+trash.length+' old deleted item(s) and any previous versions of '+versions.length+' note(s)? Current notes and active watch history will be kept.'))return;
  const ids=[...trash.map(t=>t.id),...versions.map(t=>t.id)];
  for(let i=0;i<ids.length;i+=20){
   const batch=ids.slice(i,i+20),result=await mutateLibrary(draft=>{
@@ -1782,8 +1802,8 @@ async function cleanHistoricalCloudData(){
 function renderSettings(){
  const account=cloud?.auth?.currentUser;
  $('main').innerHTML=renderPageHeader('Preferences','Settings','')+'<div id="settingsSync">'+syncPanel()+'</div>'+
- '<section class="panel"><h2>Cloud-only storage</h2><p class="muted">Notes, library and watch history save directly to Firebase. No persistent local library or backups. Closing or reloading discards working memory. Internet is required to save or load.</p><p id="legacyCleanupStatus" class="meta" role="status">'+esc(legacyStatus)+'</p><div class="row" style="margin-top:12px"><button onclick="clearLegacyCopies()">Clear old browser copies</button><button class="danger" onclick="cleanHistoricalCloudData()">Remove old trash and versions</button></div></section>'+
- '<section class="panel"><h3>Automatic memory clearing</h3><p class="muted">Clear the displayed library and any open notes after inactivity. No popup; unsaved text is discarded. Resume loads a fresh session. Note text is retrieved only when opened or copied.</p><label for="idleChoice">Clear after</label><select id="idleChoice" onchange="setIdleMinutes(this.value)">'+idleOptions.map(n=>'<option value="'+n+'" '+(n===idleMinutes?'selected':'')+'>'+(n?n+' minute'+(n===1?'':'s'):'Never automatically')+'</option>').join('')+'</select><div class="row" style="margin-top:12px"><button onclick="clearSession()">Clear session now</button></div><p class="notice">Only the timeout setting is kept in the URL. Clipboard and downloaded files are separate.</p></section>'+
+ '<section class="panel"><h2>Cloud-only storage</h2><p class="muted">Notes, library and watch history save directly to Firebase. No persistent local library or backups. Closing or reloading discards working memory. Internet is required to save or load.</p><p class="notice">Cleanup buttons take effect immediately. Clear old browser copies also removes any unsynced older local records. Removing old trash and versions keeps current notes and active viewing history.</p><p id="legacyCleanupStatus" class="meta" role="status">'+esc(legacyStatus)+'</p><div class="row" style="margin-top:12px"><button onclick="clearLegacyCopies()">Clear old browser copies</button><button class="danger" onclick="cleanHistoricalCloudData()">Remove old trash and versions</button></div></section>'+
+ '<section class="panel"><h3>Automatic memory clearing</h3><p class="muted">Clear the displayed library and any open notes after inactivity. No popup; unsaved text is discarded. Resume loads a fresh session. Note text is retrieved only when opened or copied.</p><label for="idleChoice">Clear after</label><select id="idleChoice" onchange="setIdleMinutes(this.value)">'+idleOptions.map(n=>'<option value="'+n+'" '+(n===idleMinutes?'selected':'')+'>'+(n?n+' minute'+(n===1?'':'s'):'Never automatically')+'</option>').join('')+'</select><div class="row" style="margin-top:12px"><button onclick="clearSession()">Clear session now</button></div><p class="notice">Only the timeout setting is kept in the URL. Clipboard and downloaded files are separate. Deletion and clearing actions run without confirmation; wait for the online save status before leaving.</p></section>'+
  '<section class="panel"><h3>Account and privacy</h3><p class="muted">Google sign-in alone does not protect the public database. Publish owner-only rules in Firebase to make it private and permit actual document deletion.</p>'+(account?'<p>Signed in for this page only: '+esc(account.email||'Google account')+'</p><p class="meta">Firebase UID: '+esc(account.uid)+'</p><button onclick="secureSignOut()">Sign out</button>':'<button onclick="secureSignIn()">Sign in with Google</button>')+'</section>'+
  '<section class="panel"><h3>Movie catalogue</h3><p class="muted">The shared TMDB credential is saved in Firebase.</p><div class="field"><label for="tmdbKey">TMDB credential</label><input id="tmdbKey" type="password" placeholder="Paste TMDB key or read access token" autocomplete="off"></div><button class="primary" onclick="saveSharedMovieCredential()">Save key for all devices</button><p class="notice" id="tmdbSharedStatus"></p></section>'+
  '<section class="panel"><h3>Library sections</h3><div class="up-checks">'+[['summary','Library overview'],['continue','Continue watching'],['pinned','Pinned titles section']].map(([k,l])=>'<label><input type="checkbox" '+(prefs[k]?'checked':'')+' onchange="setWorkspacePref(\''+k+'\',this.checked)">'+l+'</label>').join('')+'</div></section>'+
@@ -1815,7 +1835,7 @@ function initUpgrade(){
   scheduleIdle();
   $('modal').addEventListener('cancel',e=>{if(noteSession||bulkNoteSession||noteLoading){e.preventDefault();closeModal()}});
   window.addEventListener('pagehide',()=>{
-    if(endingDeviceSession)return;stopDeviceSession();$('main').textContent='';$('modalBody').replaceChildren();$('modalTitle').textContent='';$('modal').close();$('menuStrip').style.display='none';$('navigationDrawer').close();$('toast').textContent='';
+    if(endingDeviceSession)return;stopDeviceSession();$('main').textContent='';$('modalBody').replaceChildren();$('modalTitle').textContent='';$('modal').close();$('menuStrip').style.display='none';$('navigationDrawer').close();clearActionStatus();
   });
   window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&noteSession?.dirty&&!endingDeviceSession)flushNote(false)});

@@ -25,3 +25,6 @@ TVmaze (CC BY-SA) and TMDB supply catalogue metadata.
 
 ## Session clearing
 Default idle timeout: 5 minutes. Settings > Automatic memory clearing offers 1, 5, 10, 15, 30 minutes or never. Only the non-sensitive timeout choice is retained in the URL. The Clear session header button, or an idle timeout, aborts session requests and replaces the page with an empty session screen. Resume requests fresh metadata. Unsaved drafts are discarded without a popup. Timers may be throttled by the browser while hidden; expiry is checked on return. Browser/OS memory traces, clipboard and downloaded files are outside this control. Existing public rules still apply; no backend migration or security-rule deployment is performed.
+
+## Quiet interface
+All application-generated confirmation dialogs, native alerts/prompts and floating toast notifications are disabled. Explicit deletion, viewing-history clearing and cleanup actions proceed immediately. Unsaved bulk imports are discarded on close. Save conflicts remain in the editor with inline Save as new note and Discard draft actions. Operation results appear as plain inline status text. User-opened editors, navigation, the browser's file picker, clipboard/download permissions and explicitly requested Google authentication remain available; browser/provider-controlled prompts cannot be suppressed by this app.
