@@ -97,5 +97,17 @@ async function open(legacy,legacyBackup){
  function getBackup(){return transaction(connection,["snapshots"],"readonly",(tx,finish)=>{const r=tx.objectStore("snapshots").get("daily");r.onsuccess=()=>finish(r.result||null)})}
  return {initial,load,commit,backup,getBackup,close:()=>connection.close()};
 }
-root.WatchHistoryStorage={open,delta,recordFrom,dataset};
+// Temporary sessions never open IndexedDB or write any browser storage.
+async function openTemporary(){
+ let records=new Map(),revision=1,closed=false;
+ function check(){if(closed)throw Error("Temporary session has ended")}
+ function load(){check();return Promise.resolve({data:dataset([...records.values()]),revision})}
+ async function commit(changes,expectedRevision){
+  check();if(expectedRevision!==revision)throw conflict();
+  for(const x of changes)x.row?records.set(x.id,x.row):records.delete(x.id);
+  if(changes.length)revision++;return revision;
+ }
+ return {initial:await load(),load,commit,backup:async()=>false,getBackup:async()=>null,close:()=>{closed=true;records.clear()}};
+}
+root.WatchHistoryStorage={open,openTemporary,delta,recordFrom,dataset};
 })(window);
