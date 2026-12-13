@@ -1,29 +1,24 @@
-# Watch History
-A responsive, local-first progressive web app. No build step, npm or server required.
+# Watch History — cloud-only
 
-## Try it first
-Open index.html in a desktop browser, or serve this folder with `python -m http.server 8000` and visit http://localhost:8000. Manual titles, progress, search, viewing dates, export and import work locally. Browser file-mode storage varies; use the hosted site for your permanent library. TVmaze search requires Internet; movie search requires a TMDB API credential. No real history is preloaded.
+Firebase is the only permanent library. There is no device chooser, persistent local library, offline mode, automatic backup or reload/close confirmation. Firestore and optional Google sign-in use memory-only persistence. Ordinary browser HTTP caches, clipboard contents, explicit downloads and device/OS traces are outside the app's control.
 
-## Publish on GitHub Pages
-1. Application files are already uploaded to this repository. Do not publish your exported history or credentials.
-2. Repository Settings > Pages > Build and deployment > Deploy from a branch > main > /(root) > Save. Once Pages shows the URL, open it. Use that same URL on all devices.
-3. On Android Chrome, open the published URL, tap the three-dot menu and choose Install app or Add to Home screen. The service worker caches the app shell after the first successful visit. Remote search, posters and sync need Internet; manually saved records remain accessible locally.
+## Private access and permanent document deletion
+The existing public rules (firestore.rules) remain until the owner configures access. They allow public reads and updates but prohibit document deletion. The app first tries actual deletion; if legacy rules deny it, the item's entire content is erased, leaving only an empty deletion marker. Never enable public hard deletion.
 
-## Shared public library (no login)
-Publish the included firestore.rules in Firebase Console > Firestore Database > Rules. The shared collection publicWatchHistory is readable and writable without authentication. Anyone can view or alter its records, including viewing notes and timestamps. Keep backups and avoid private information. Previous authenticated records are retained separately; existing local records merge automatically when the app opens. Edits save locally and sync automatically; offline or failed writes retry on reconnect or when the app is reopened. Open the same URL on all devices. No account or password required. If a previously signed-in library exists only in the old private collection, restore its JSON backup on the updated app.
+1. Firebase Console, project watch-history-31e22: Authentication > Sign-in method > enable Google. Add dc-claims-tools.github.io under Authentication > Settings > Authorized domains.
+2. Website Settings > Account and privacy > Sign in with Google. Use your own account; copy the displayed Firebase UID. Verify sign-in works before changing rules.
+3. Replace REPLACE_WITH_YOUR_FIREBASE_UID in firestore.private.rules with that exact UID. Publish the completed rules in Firebase Console > Firestore Database > Rules. Do not publish the placeholder.
+4. Reopen, sign in with the same account and verify existing notes and watch history. The same collection is used; no copying of cloud records is required.
+5. Settings > Remove old trash and versions clears previously trashed records, stored note versions and obsolete deletion markers after confirmation. Close older app tabs first.
 
-## Optional movie catalogue
-Create an account at https://www.themoviedb.org and obtain an API key or API Read Access Token through account settings. Enter it under Settings > Movie catalogue. No key is needed for TVmaze TV search. Movie and TV records may always be added manually. API credentials are saved in the browser, not your repository or cloud records; do not use an administrative key. TV data comes from TVmaze (CC BY-SA); movie data from TMDB. Catalogue data may be incomplete or change. Refresh a catalogue-linked TV show to obtain new episodes; future-dated episodes are shown but cannot be marked watched until released. Specials without normal episode numbers are excluded.
+Google sign-in must be repeated after reload. Only deployed database rules enforce privacy. Rotate previously exposed credentials if appropriate. Provider backups/PITR and other independently retained copies are not erased by this app.
 
-## Using the app
-- Library: search titles, alternate titles or release years. Open a title to see completion, next unwatched released episode, personal notes and rating.
-- Search: matching existing titles appear above remote catalogue results. Choose Add or enter manually. For manual TV shows, enter a comma-separated count for each season (e.g. `10, 8, 12`). Add/edit season counts later.
-- Seasons: expand the season to see all episodes; mark one episode or the entire released season. One-tap marks record the current timestamp. Past date supports a chosen timestamp or unknown date. Season marking preserves previously recorded dates. The season list is collapsed by default.
-- History: latest known viewing time per watched episode/movie, not a repeat-viewing journal. Unknown dates remain unknown. Times display in the current device time zone; exact timestamps are stored in UTC.
-- Settings: export/import JSON for backups or manual device transfer. Clearing browser data deletes local-only records. Import merges by title ID, not by spelling. Deletion records are retained to avoid reappearing after sync. The included Google Sheet is separate; there is no automatic spreadsheet migration.
+## Usage
+- Bulk import UTF-8 code/text, then copy individual notes or Copy all parts on another device. Each note contains at most 100,000 characters; cloud operations are capped at 400 records and 5 MiB of serialized changes per transaction. Split larger imports into smaller files.
+- Writes wait for Firebase confirmation. Reloading discards unsaved drafts without a warning.
+- Active watch library, catalogue search, viewing progress, collections, categories, notifications and appearance controls remain. Preferences reset on reload. Complete cloud records load into page memory; no lazy note body fetching yet.
+- Legacy local copies are inspected after cloud connection and cleared when no record appears newer or missing online. Potentially unsynced copies are not silently uploaded or destroyed. Settings > Clear old browser copies removes them explicitly without affecting Firebase or other GitHub Pages apps.
+- New deletes have no recycle bin. Existing trash and old versions remain hidden until the one-time historical cleanup. No automatic note version capture.
+- Keep source files until import is confirmed online. No automatic recovery of accidental deletes.
 
-## Automatic TV catalogue updates
-Saved TVmaze-linked shows are checked when the app opens, after cloud data arrives, on reconnect, and periodically while visible. Successful checks are cached per device for one hour, with paced requests and automatic retries. Existing viewing timestamps are preserved by episode ID, including watched episodes removed from the source. The library distinguishes ongoing caught-up shows from ended completed series, highlights available new releases, and displays known upcoming premieres and episode dates. Manually entered shows still require manual season edits. Catalogue updates depend on TVmaze's data and the app being open online.
-
-## Notepad
-The Notepad tab supports multiple plain-text notes, optional titles, editing, search, deletion and explicit saving with confirmation. Notes sync via the existing shared public collection and are included in JSON backups; they are excluded from movie and TV statistics and catalogue search. Notes are public, not suitable for confidential data. Closing an editor without saving discards unsaved edits. If an open note was edited on another device, the editor offers to save a separate copy rather than silently overwriting it.
+TVmaze (CC BY-SA) and TMDB supply catalogue metadata.

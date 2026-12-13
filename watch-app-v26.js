@@ -1,35 +1,9 @@
 
 'use strict';
-// Decide before reading preferences or opening the local database.
-const DEVICE_KEY='watch-history-device-choice-v1';
-const deviceParam=new URLSearchParams(location.search).get('device');
-let rememberedPersonal=false;
-try{rememberedPersonal=window.localStorage.getItem(DEVICE_KEY)==='personal'}catch{}
-const deviceMode=deviceParam==='temporary'?'temporary':deviceParam==='choose'?'choose':rememberedPersonal?'personal':'choose';
-const temporaryDevice=deviceMode==='temporary';
+// Every device is cloud-only. Page preferences are temporary memory only.
 const ephemeralPreferences=new Map();
-const deviceStorage=deviceMode==='personal'?{
- getItem:k=>window.localStorage.getItem(k),setItem:(k,v)=>window.localStorage.setItem(k,v),removeItem:k=>window.localStorage.removeItem(k)
-}:{
- getItem:k=>ephemeralPreferences.has(k)?ephemeralPreferences.get(k):null,
- setItem:(k,v)=>ephemeralPreferences.set(k,String(v)),removeItem:k=>ephemeralPreferences.delete(k)
-};
+const deviceStorage={getItem:k=>ephemeralPreferences.get(k)??null,setItem:(k,v)=>ephemeralPreferences.set(k,String(v)),removeItem:k=>ephemeralPreferences.delete(k)};
 let endingDeviceSession=false;
-function deviceURL(mode){
- const u=new URL(location.href);u.searchParams.delete('utm_source');
- if(mode==='personal')u.searchParams.delete('device');else u.searchParams.set('device',mode);
- return u.href;
-}
-function chooseDevice(mode){
- if(mode==='personal'){
-  try{window.localStorage.setItem(DEVICE_KEY,'personal')}catch{alert('This browser cannot remember a personal device. Use temporary mode instead.');return}
- }
- location.replace(deviceURL(mode));
-}
-function showDeviceChooser(){
- document.getElementById('menuStrip').style.display='none';
- document.getElementById('main').innerHTML='<section class="panel" style="max-width:680px;margin:6vh auto;padding:clamp(18px,4vw,32px)"><h1>Choose how to use Watch History</h1><p class="muted" style="margin:8px 0 22px">Your library has not been downloaded by this session. Select a mode before continuing.</p><div class="panel"><h2>Temporary device</h2><p class="muted" style="margin:8px 0 14px">Use a shared or borrowed device. Library and notes stay in memory only; online changes still sync to Firebase. No offline library after closing, local backups or persistent preferences.</p><button class="primary" type="button" onclick="chooseDevice(\'temporary\')">Use temporary device</button></div><div class="panel"><h2>Personal device</h2><p class="muted" style="margin:8px 0 14px">Keep a local copy for offline use, automatic backups and saved preferences. This choice is remembered in this browser.</p><button type="button" onclick="chooseDevice(\'personal\')">Use personal device</button></div><p class="notice">The Firebase library is public. Device mode is not a password or access control. Temporary mode does not remove data saved during earlier personal sessions.</p></section>';
-}
 const $=id=>document.getElementById(id), KEY='watch-history-v1', CONFIG='watch-history-config-v1';
 let db={items:{},deleted:{}},config={},view='library',filter='all',query='',sort='recent',activeId=null,searchSeq=0,cloud=null,unsub=null,user=null,syncError='',syncVerified=false,syncBusy=false,pendingWrites=0,syncLast='',installPrompt=null,toastTimer;
 try{config=JSON.parse(deviceStorage.getItem(CONFIG)||'{}')}catch(e){} if(!config||typeof config!=='object'||Array.isArray(config))config={};
@@ -61,7 +35,7 @@ async function saveSharedMovieCredential(){
   if(!await recordUpdate(t,true))return false;
   $('tmdbKey').value='';
   saveReceipt={id,at:db.items[id].updatedAt,message:'Shared movie key'};
-  updateMovieCredentialStatus();notify('Key saved on this device; syncing to Firebase');return true;
+  updateMovieCredentialStatus();notify('Key saved online');return true;
 }
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const safeUrl=v=>{try{let u=new URL(v);return u.protocol==='https:'?u.href:''}catch{return ''}};
 const now=()=>new Date().toISOString(),uid=()=>globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2), norm=v=>String(v||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
@@ -72,77 +46,45 @@ function releaseInfo(t){const list=episodes(t),watched=list.filter(e=>e.watched)
 function info(t){let ep=episodes(t),watched=ep.filter(e=>e.watched),a=ep.filter(available),wa=a.filter(e=>e.watched),seasons=Object.values(t.seasons||{}),complete=seasons.filter(s=>s.episodes.length&&s.episodes.every(e=>e.watched)).length;let started=t.type==='movie'?!!t.movieWatched:watched.length>0;let allKnown=ep.length>0&&watched.length===ep.length,release=t.type==='tv'?releaseInfo(t):{};let ended=/^(ended|cancelled|canceled)$/i.test(t.catalogStatus||'');let done=t.type==='movie'?!!t.movieWatched:allKnown&&(t.source!=='maze'||ended)&&!release.nextPremiere;let next=ep.filter(e=>available(e)&&!e.watched).sort((a,b)=>a.season-b.season||a.number-b.number)[0];let status=done?'Completed':t.status==='dropped'?'Dropped':t.status==='paused'?'On hold':started?(next?'Watching':'Watched'):'Watchlist';let dates=[t.movieWatched?.at,...watched.map(e=>e.watched.at)].filter(Boolean).sort();return{total:ep.length,watched:watched.length,complete,seasons:seasons.length,status,next,last:dates.at(-1),started,done,upcoming:ep.filter(e=>!available(e)).length,...release}}
 function displayAirdate(d){return new Date(d+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}
 function releaseHTML(i){if(!i)return '';let out=[];if(i.newSeason)out.push('<strong class="release-label">New season available · Season '+i.newSeason+'</strong>');else if(i.newEpisodes)out.push('<strong class="release-label">'+i.newEpisodes+(i.newEpisodes===1?' new episode available':' new episodes available')+'</strong>');if(i.nextPremiere)out.push('<div class="meta">Season '+esc(i.nextPremiere[0])+' premieres '+esc(displayAirdate(i.nextPremiere[1]))+'</div>');if(i.nextEpisode&&(!i.nextPremiere||i.nextEpisode.airdate!==i.nextPremiere[1]))out.push('<div class="meta">Next release: S'+i.nextEpisode.season+' E'+i.nextEpisode.number+' · '+esc(displayAirdate(i.nextEpisode.airdate))+'</div>');return out.join('')}
-// All library mutations pass through a serialized, durable IndexedDB transaction.
-let localDB=null,localRevision=0,storageReady=false,storageQueue=Promise.resolve(),localSaving=0,localSaveError='';
-function readLegacyStorage(key){
-  let raw=null;try{raw=deviceStorage.getItem(key)}catch{}
-  if(raw===null)return {raw:null,value:null};
-  let value;try{value=JSON.parse(raw)}catch{throw Error('Existing '+key+' data could not be read. It was not changed. Export or recover it before continuing.')}
-  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Invalid existing storage: '+key);
-  return {raw,value};
-}
-async function initializeLocalStorage(){
-  if(!window.WatchHistoryStorage)throw Error('IndexedDB storage script did not load. Refresh the website.');
-  if(temporaryDevice){
-    localDB=await window.WatchHistoryStorage.openTemporary();
-    db=localDB.initial.data;localRevision=localDB.initial.revision;storageReady=true;return;
-  }
-  const legacy=readLegacyStorage(KEY);let backup={raw:null,value:null};try{backup=readLegacyStorage(BACKUP_KEY)}catch(e){console.warn('Preserving unreadable legacy backup',e.message)}
-  if(legacy.value&&(!legacy.value.items||typeof legacy.value.items!=='object'||Array.isArray(legacy.value.items)||legacy.value.deleted&&typeof legacy.value.deleted!=='object'))throw Error('Existing library has an unexpected format. It has not been changed.');
-  const old=legacy.value?{items:legacy.value.items,deleted:legacy.value.deleted||{}}:null;
-  const oldBackup=backup.value&&backup.value.data&&typeof backup.value.at==='string'?backup.value:null;
-  localDB=await window.WatchHistoryStorage.open(old,oldBackup);
-  db=localDB.initial.data;localRevision=localDB.initial.revision;storageReady=true;
-  // Transaction has completed successfully. Only remove the exact snapshots we migrated.
-  try{if(legacy.raw!==null&&deviceStorage.getItem(KEY)===legacy.raw)deviceStorage.removeItem(KEY);
-      if(oldBackup&&deviceStorage.getItem(BACKUP_KEY)===backup.raw)deviceStorage.removeItem(BACKUP_KEY)}catch{}
-}
-function queueStorageTask(action){
-  const job=storageQueue.then(action,action);storageQueue=job.catch(()=>{});return job;
-}
-function localRecordStamp(t,deleted=''){
-  const prior=Math.max(Date.parse(t?.updatedAt)||0,Date.parse(deleted)||0);
-  return new Date(Math.max(Date.now(),prior+1)).toISOString();
-}
-async function reloadLocalRecords(){
-  if(!storageReady)return false;
-  return queueStorageTask(async()=>{
-    try{const latest=await localDB.load();if(latest.revision===localRevision)return false;
-      const previous=movieCredential();db=latest.data;localRevision=latest.revision;refreshMovieCredential(previous);repaintRemote();return true;
-    }catch(e){localSaveError=e.message||'Unable to read local records';updateWorkspaceSync();return false}
-  });
+// Server-authoritative transactions; no persistent local queue.
+let storageReady=false,storageQueue=Promise.resolve(),localSaving=0,localSaveError='',hasServerSnapshot=false;
+let cloudRows=new Map(),serverGeneration=0,legacyCheckStarted=false,legacyStatus='';
+function queueStorageTask(action){const job=storageQueue.then(action,action);storageQueue=job.catch(()=>{});return job}
+function localRecordStamp(t,deleted=''){return new Date(Math.max(Date.now(),Math.max(Date.parse(t?.updatedAt)||0,Date.parse(deleted)||0)+1)).toISOString()}
+function rowsFromSnapshot(snap){const rows=new Map();snap.forEach(d=>rows.set(d.id,d.data()));return rows}
+function installCloudRows(rows){
+ const previous=db,key=movieCredential();
+ cloudRows=rows;db=WatchCloud.dataset(rows,previous,validRecord);
+ const changed=Object.keys(previous.items).length!==Object.keys(db.items).length||Object.keys(previous.deleted).length!==Object.keys(db.deleted).length||Object.keys(db.items).some(id=>db.items[id]!==previous.items[id])||Object.keys(db.deleted).some(id=>db.deleted[id]!==previous.deleted[id]);
+ if(changed)refreshMovieCredential(key);return changed;
 }
 async function mutateLibrary(action){
-  if(!storageReady)return {ok:false,error:'Local database is not ready. Reload the website.'};
-  localSaving++;updateWorkspaceSync();
-  try{return await queueStorageTask(async()=>{
-    const before=db,previousCredential=movieCredential();
-    const draft={items:Object.assign(Object.create(null),before.items),deleted:Object.assign(Object.create(null),before.deleted)};
-    try{
-      let value;db=draft;
-      try{value=action(draft);if(value&&typeof value.then==='function')throw Error('Local mutation must be synchronous')}finally{db=before}
-      const changes=window.WatchHistoryStorage.delta(before,draft);
-      if(changes.length){localRevision=await localDB.commit(changes,localRevision);db=draft;localSaveError='';try{refreshMovieCredential(previousCredential)}catch(e){console.warn('Catalogue refresh after saved transaction:',e)}}
-      return {ok:true,changed:!!changes.length,value};
-    }catch(e){
-      db=before;
-      if(e?.name==='StorageConflictError'){
-        try{const latest=await localDB.load();db=latest.data;localRevision=latest.revision;refreshMovieCredential(previousCredential);repaintRemote()}catch{}
-      }
-      localSaveError=e?.message||'Local save failed';
-      notify('Save failed: '+localSaveError);return {ok:false,error:localSaveError};
-    }
-  })}finally{localSaving--;updateWorkspaceSync()}
+ if(!storageReady||!cloud||!hasServerSnapshot||navigator.onLine===false){const error='Connect to Firebase before saving or deleting. Your draft stays open.';notify(error);return {ok:false,error}}
+ localSaving++;updateWorkspaceSync();
+ try{return await queueStorageTask(async()=>{
+  if(endingDeviceSession||!hasServerSnapshot||navigator.onLine===false)return {ok:false,error:'Firebase is not connected.'};
+  const before=db,draft={items:Object.assign(Object.create(null),before.items),deleted:Object.assign(Object.create(null),before.deleted)};
+  try{
+   let value;db=draft;
+   try{value=action(draft);if(value&&typeof value.then==='function')throw Error('Mutation must be synchronous')}finally{db=before}
+   const edits=WatchCloud.changes(before,draft);
+   if(!edits.length)return {ok:true,changed:false,value};
+   const result=await WatchCloud.commit(cloud.fs,cloud.f,SHARED_COLLECTION,new Map(cloudRows),edits);
+   if(endingDeviceSession)return {ok:false,error:'Session ended'};
+   const rows=new Map(cloudRows);
+   for(const {id,record} of result.writes){if(record)rows.set(id,record);else rows.delete(id)}
+   serverGeneration++;installCloudRows(rows);localSaveError='';syncError='';syncVerified=true;syncLast=now();
+   if(result.fallback){legacyStatus='Deleted content erased. Old Firebase rules require an empty deletion marker until private deletion rules are published.';updateLegacyStatus()}
+   return {ok:true,changed:true,value,fallback:result.fallback};
+  }catch(e){db=before;localSaveError=e?.message||'Firebase save failed';notify('Not saved: '+localSaveError);return {ok:false,error:localSaveError}}
+ })}finally{localSaving--;updateSyncDisplay();scheduleSync(0)}
 }
 async function deleteLocalRecord(id,expected){
-  const deleted=db.deleted[id];
-  const result=await mutateLibrary(draft=>{
-    if(draft.items[id]!==expected||draft.deleted[id]!==deleted)throw Error('This item changed. Reopen it and try again.');
-    delete draft.items[id];draft.deleted[id]=localRecordStamp(expected,deleted);
-  });
-  if(result.ok)pushRecord(id);return result.ok;
+ const result=await mutateLibrary(draft=>{
+  if(draft.items[id]!==expected)throw Error('This item changed. Reopen it and try again.');
+  delete draft.items[id];delete draft.deleted[id];
+ });return result.ok;
 }
-
 function notify(s){const toast=$('toast'),inside=$('modalNotice'),target=$('modal').open&&inside?inside:toast;toast.classList.add('hidden');if(inside)inside.classList.add('hidden');target.textContent=s;target.classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>{toast.classList.add('hidden');if(inside)inside.classList.add('hidden')},3200)}
 let saveReceipt=null;
 function copyTitle(id){return JSON.parse(JSON.stringify(db.items[id]))}
@@ -150,12 +92,12 @@ async function save(t,{close=true,message='Changes'}={}){
   const id=t.id;
   if(!await recordUpdate(t,true))return false;
   if(close){await closeModal();view='library';query='';filter='all'}
-  saveReceipt={id,at:db.items[id].updatedAt,message};render();if(activeId===id)renderDetail(id,true);notify(message+' saved on this device');return true;
+  saveReceipt={id,at:db.items[id].updatedAt,message};render();if(activeId===id)renderDetail(id,true);notify(message+' saved online');return true;
 }
 function confirmSaveReceipt(){if(!saveReceipt||!syncVerified)return;const receipt=saveReceipt;saveReceipt=null;if(db.items[receipt.id]?.updatedAt===receipt.at)notify(receipt.message+' saved online')}
 
 function poster(t){let url=safeUrl(t.poster);return url?`<img class="poster" src="${esc(url)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=poster>▶</span>'">`:`<span class="poster" aria-hidden="true">${t.type==='movie'?'▰':'▶'}</span>`}
-const navs=[['library','Library'],['discover','Search'],['history','History'],['statistics','Statistics'],['notepad','Notepad'],['calendar','Release calendar'],['alerts','Notifications'],['collections','Collections'],['recommend','Recommendations'],['global','Global search'],['trash','Recycle bin'],['settings','Settings']];let lastNavScroll=0,navScrollDirection=0,navScrollDistance=0,navHidden=false;
+const navs=[['library','Library'],['discover','Search'],['history','History'],['statistics','Statistics'],['notepad','Notepad'],['calendar','Release calendar'],['alerts','Notifications'],['collections','Collections'],['recommend','Recommendations'],['global','Global search'],['settings','Settings']];let lastNavScroll=0,navScrollDirection=0,navScrollDistance=0,navHidden=false;
 function showMenuStrip(){navHidden=false;$('menuStrip').classList.remove('scroll-hidden')}
 function updateMenuOnScroll(){const y=Math.max(0,window.scrollY||0),delta=y-lastNavScroll;lastNavScroll=y;if(y<=100||$('navigationDrawer').open||$('modal').open){navScrollDistance=0;navScrollDirection=0;showMenuStrip();return}if(!delta)return;const direction=Math.sign(delta);if(direction!==navScrollDirection){navScrollDirection=direction;navScrollDistance=0}navScrollDistance+=Math.abs(delta);if(direction>0&&navScrollDistance>=24&&!navHidden){navHidden=true;$('menuStrip').classList.add('scroll-hidden')}else if(direction<0&&navScrollDistance>=12&&navHidden){showMenuStrip()}}
 window.addEventListener('scroll',updateMenuOnScroll,{passive:true});
@@ -169,8 +111,11 @@ $('navigationDrawer').addEventListener('pointercancel',()=>{navBackdropStart=fal
 $('navigationDrawer').addEventListener('click',e=>{if(navBackdropStart&&outsideNavigation(e))closeNavigation();navBackdropStart=false});
 function go(v){closeNavigation();cancelSearch();filtersExpanded=false;view=v;query='';render();showMenuStrip();window.scrollTo(0,0);lastNavScroll=0;navScrollDistance=0;navScrollDirection=0}
 function old_render(){$('nav').innerHTML=navs.map(([v,label])=>`<button class="${view===v?'active':''}" ${view===v?'aria-current="page"':''} onclick="go('${v}')"><span>${label}</span><span class="nav-chevron" aria-hidden="true">›</span></button>`).join('');$('currentSection').textContent=navs.find(([v])=>v===view)?.[1]||'Library';$('cloudState').textContent=cloudStatus();if(view==='library')renderLibrary();else if(view==='discover')renderDiscover();else if(view==='history')renderHistory();else if(view==='statistics')renderStatistics();else if(view==='notepad')renderNotepad();else renderSettings()}
-function old_cloudStatus(){if(navigator.onLine===false)return 'Offline — changes saved on this device';if(syncError)return 'Unable to save online — retrying automatically';return ''}
-function syncPanel(){const status=cloudStatus();if(localSaveError)return '<div class="panel" role="alert"><strong>Local save failed</strong><p class="error">'+esc(localSaveError)+'</p></div>';if(!syncError&&navigator.onLine!==false)return '';return `<div class="panel" role="status" style="padding:10px 14px"><strong>${esc(status)}</strong>${syncError&&navigator.onLine!==false?`<p class="error">${esc(syncError)}. Your records remain on this device.${/permission/i.test(syncError)?' Check the Firebase database rules.':''}</p>`:''}</div>`}
+function syncPanel(){
+ if(localSaveError)return '<div class="panel" role="alert"><strong>Cloud save failed</strong><p class="error">'+esc(localSaveError)+'</p></div>';
+ if(!hasServerSnapshot||syncError||navigator.onLine===false)return '<div class="panel" role="status"><strong>'+esc(cloudStatus())+'</strong>'+(syncError?'<p class="error">'+esc(syncError)+'</p>':'')+(/permission/i.test(syncError)?'<button onclick="secureSignIn()">Sign in with Google</button>':'')+'</div>';
+ return '';
+}
 function updateSyncDisplay(){const n=$('cloudState');if(n)n.textContent=cloudStatus();const p=$('librarySync');if(p)p.innerHTML=syncPanel();const q=$('settingsSync');if(q)q.innerHTML=syncPanel();const nps=$('notepadSync');if(nps)nps.innerHTML=syncPanel();updateMovieCredentialStatus();updateWorkspaceSync()}
 function renderPageHeader(k,title,sub,action=''){$('headerAction').innerHTML=action;return `<h1 class="sr-only">${esc(title)}</h1>`}
 const libraryFilters=[
@@ -290,7 +235,7 @@ function markSavedWatched(id,button){
 async function markTitleWatched(candidate,button){
   const key=candidate.id;if(bulkWatchBusy.has(key))return;
   const existing=match(candidate);
-  if(!existing&&(db.items[key]?.trashedAt||db.deleted[key]))return notify('This title was previously removed. Check your recycle bin.');
+  if(!existing&&(db.items[key]?.trashedAt||db.deleted[key]))return notify('This title was previously removed.');
   bulkWatchBusy.add(key);
   const originalLabel=button?.textContent;
   if(button){button.disabled=true;button.textContent='Saving…'}
@@ -339,16 +284,16 @@ function resultHTML(t,own,i){
   const m=own?t:match(t),s=catalogueStatus(m),progress=m&&m.type==='tv'?info(m):null;
   const trashed=!m&&Object.values(db.items).find(x=>x.trashedAt&&x.type===t.type&&(x.id===t.id||norm(x.title)===norm(t.title)&&(!x.year||!t.year||String(x.year)===String(t.year))));
   const removed=!m&&!!db.deleted[t.id];
-  const actions=m?'<button data-id="'+esc(m.id)+'" onclick="openDetail(this.dataset.id)">Open</button>'+(canBulkWatch(m)?watchedActionHTML(m,i,true):''):trashed?'<button onclick="go(\'trash\')">Restore from bin</button>':removed?'<span class="meta">Previously removed</span>':'<button class="primary" onclick="addResult('+Number(i)+',this)">Add to watchlist</button>'+watchedActionHTML(t,i,false);
-  return '<div class="searchresult catalogue-result">'+poster(t)+'<div class="grow"><strong>'+esc(t.title)+'</strong><div class="meta">'+(t.type==='movie'?'Movie':'TV show')+' '+esc(t.year||'')+'</div><span class="catalogue-status status-'+(trashed||removed?'paused':s.cls)+'">'+esc(trashed?'In recycle bin':removed?'Previously removed':s.label)+'</span>'+(progress?'<div class="meta">'+progress.watched+'/'+progress.total+' episodes watched</div>':'')+'</div><div class="catalogue-result-actions">'+actions+'</div></div>';
+  const actions=m?'<button data-id="'+esc(m.id)+'" onclick="openDetail(this.dataset.id)">Open</button>'+(canBulkWatch(m)?watchedActionHTML(m,i,true):''):trashed?'<span class="meta">Previously deleted</span>':removed?'<span class="meta">Previously removed</span>':'<button class="primary" onclick="addResult('+Number(i)+',this)">Add to watchlist</button>'+watchedActionHTML(t,i,false);
+  return '<div class="searchresult catalogue-result">'+poster(t)+'<div class="grow"><strong>'+esc(t.title)+'</strong><div class="meta">'+(t.type==='movie'?'Movie':'TV show')+' '+esc(t.year||'')+'</div><span class="catalogue-status status-'+(trashed||removed?'paused':s.cls)+'">'+esc(trashed?'Previously deleted':removed?'Previously removed':s.label)+'</span>'+(progress?'<div class="meta">'+progress.watched+'/'+progress.total+' episodes watched</div>':'')+'</div><div class="catalogue-result-actions">'+actions+'</div></div>';
 }
-async function addResult(i,b){let t=currentResults[i];if(!t)return;let m=match(t);if(m)return openDetail(m.id);b.disabled=true;b.textContent='Adding…';try{t={...t,seasons:{},addedAt:now(),rating:'',notes:'',status:'watchlist'};if(t.type==='tv')await fetchSeasons(t);if(t.type==='movie'&&t.source==='tmdb'&&movieCredential())try{const d=await tget('/movie/'+t.externalId);t.runtime=d.runtime||0;t.releaseDate=d.release_date||t.releaseDate||'';t.genres=(d.genres||[]).map(x=>x.name)}catch{}const existing=match(t);if(existing){b.disabled=false;b.textContent='Open';return openDetail(existing.id)}if(db.items[t.id]?.trashedAt||db.deleted[t.id]){b.disabled=false;b.textContent='Add to watchlist';notify('This title was previously removed. Check your recycle bin.');return}if(!await saveNewTitle(t)){b.disabled=false;b.textContent='Add to watchlist'}}catch(e){notify('Could not load episodes. Try again or add manually.');b.disabled=false;b.textContent='Add'}}
+async function addResult(i,b){let t=currentResults[i];if(!t)return;let m=match(t);if(m)return openDetail(m.id);b.disabled=true;b.textContent='Adding…';try{t={...t,seasons:{},addedAt:now(),rating:'',notes:'',status:'watchlist'};if(t.type==='tv')await fetchSeasons(t);if(t.type==='movie'&&t.source==='tmdb'&&movieCredential())try{const d=await tget('/movie/'+t.externalId);t.runtime=d.runtime||0;t.releaseDate=d.release_date||t.releaseDate||'';t.genres=(d.genres||[]).map(x=>x.name)}catch{}const existing=match(t);if(existing){b.disabled=false;b.textContent='Open';return openDetail(existing.id)}if(db.items[t.id]?.trashedAt||db.deleted[t.id]){b.disabled=false;b.textContent='Add to watchlist';notify('This title was previously removed.');return}if(!await saveNewTitle(t)){b.disabled=false;b.textContent='Add to watchlist'}}catch(e){notify('Could not load episodes. Try again or add manually.');b.disabled=false;b.textContent='Add'}}
 function applyCatalogue(t,show,list,premieres,trackNew=false){const old=t.seasons||{},map={},priorById=new Map(Object.values(old).flatMap(x=>x.episodes).map(e=>[e.id,e])),newIds=new Set(t.newEpisodeIds||[]),newSeasons=new Set(t.newSeasonNumbers||[]);for(const e of list){if(!Number.isInteger(e.season)||!Number.isInteger(e.number)||e.id==null)continue;const id='maze-ep-'+e.id,prior=priorById.get(id),s=map[e.season]||={number:e.season,episodes:[]};s.episodes.push({id,season:e.season,number:e.number,title:e.name||'Episode '+e.number,runtime:e.runtime||prior?.runtime||0,airdate:e.airdate||'',releaseUnknown:!e.airdate&&!prior?.watched&&(!prior||!!prior.releaseUnknown),watched:prior?.watched||null});if(trackNew&&!prior)newIds.add(id);if(trackNew&&!old[e.season])newSeasons.add(e.season)}for(const s of Object.values(old))for(const e of s.episodes)if(e.watched&&!Object.values(map).some(x=>x.episodes.some(y=>y.id===e.id)))(map[s.number]||={number:s.number,episodes:[]}).episodes.push(e);for(const s of Object.values(map))s.episodes.sort((a,b)=>a.number-b.number);t.seasons=map;if(show?.status)t.catalogStatus=show.status;if(show?.image?.medium)t.poster=show.image.medium;if(Array.isArray(show?.genres))t.genres=show.genres;if(show?.averageRuntime||show?.runtime)t.runtime=show.averageRuntime||show.runtime;if(premieres)t.seasonPremieres=premieres;t.newEpisodeIds=[...newIds].filter(id=>episodes(t).some(e=>e.id===id&&!e.watched));t.newSeasonNumbers=[...newSeasons].filter(n=>map[n]?.episodes.some(e=>!e.watched));return t}
 async function fetchSeasons(t){if(t.source!=='maze')return;const list=await getJSON('https://api.tvmaze.com/shows/'+t.externalId+'/episodes');if(!Array.isArray(list))throw Error('Invalid episode catalogue');applyCatalogue(t,null,list,null,false)}
 const CATALOGUE_CHECKS='watch-history-catalogue-checks-v1',CATALOGUE_INTERVAL=60*60*1000;
 let catalogueChecks={},catalogueBusy=false,catalogueTimer=null;const refreshingTitles=new Set();try{catalogueChecks=JSON.parse(deviceStorage.getItem(CATALOGUE_CHECKS)||'{}')||{}}catch(e){}
 function rememberCatalogue(id,delay=CATALOGUE_INTERVAL){catalogueChecks[id]=Date.now()+delay;try{deviceStorage.setItem(CATALOGUE_CHECKS,JSON.stringify(catalogueChecks))}catch(e){}}
-function queueCatalogue(delay=1200){if(!storageReady||catalogueTimer!==null||catalogueBusy||navigator.onLine===false||document.visibilityState==='hidden')return;catalogueTimer=setTimeout(()=>{catalogueTimer=null;refreshCatalogue()},delay)}
+function queueCatalogue(delay=1200){if(!storageReady||!hasServerSnapshot||endingDeviceSession||catalogueTimer!==null||catalogueBusy||navigator.onLine===false||document.visibilityState==='hidden')return;catalogueTimer=setTimeout(()=>{catalogueTimer=null;refreshCatalogue()},delay)}
 async function updateCatalogue(id,force=false){if(refreshingTitles.has(id)||navigator.onLine===false)return false;const original=db.items[id];if(!original||disposableImportedTitle(original)||original.source!=='maze'||!original.externalId||(!force&&catalogueChecks[id]>Date.now()))return false;refreshingTitles.add(id);try{const base='https://api.tvmaze.com/shows/'+encodeURIComponent(original.externalId),show=await getJSON(base+'?embed=episodes'),list=show?._embedded?.episodes;if(!Array.isArray(list))throw Error('Episode list unavailable');let premieres=null;try{let seasons=await getJSON(base+'/seasons');if(Array.isArray(seasons))premieres=Object.fromEntries(seasons.filter(s=>Number.isInteger(s.number)&&s.premiereDate).map(s=>[s.number,s.premiereDate]))}catch(e){/* episode dates remain available if season endpoint fails */}const latest=db.items[id];if(!latest||latest.externalId!==original.externalId)return false;if(!list.length&&episodes(latest).length)throw Error('Empty catalogue, keeping existing episodes');const next=copyTitle(id);applyCatalogue(next,show,list,premieres,true);if(JSON.stringify(next)!==JSON.stringify(latest)){if(!await recordUpdate(next,true))throw Error('Unable to save catalogue');if(view==='library'&&$('cards')&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary()}rememberCatalogue(id);checkReleaseAlerts();return true}catch(e){rememberCatalogue(id,/429/.test(e.message)?60000:5*60000);return false}finally{refreshingTitles.delete(id)}}
 async function refreshCatalogue(){if(catalogueBusy||repairBusy||navigator.onLine===false||document.visibilityState==='hidden')return;catalogueBusy=true;try{const ids=all().filter(t=>t.source==='maze'&&!disposableImportedTitle(t)&&(!catalogueChecks[t.id]||catalogueChecks[t.id]<=Date.now())).map(t=>t.id);for(const id of ids){if(repairBusy||navigator.onLine===false||document.visibilityState==='hidden')break;await updateCatalogue(id);await new Promise(resolve=>setTimeout(resolve,1200))}}finally{catalogueBusy=false}}
 
@@ -364,7 +309,7 @@ function makeSeason(t,n,count){let prev=t.seasons[n]?.episodes||[];if(prev.slice
 let addingTitleId=null;
 async function saveNewTitle(t){const previousView=view,previousQuery=query,previousFilter=filter;view='library';query='';filter='all';filtersExpanded=false;if(!await save(t,{close:false,message:'Title'})){view=previousView;query=previousQuery;filter=previousFilter;return false}addingTitleId=t.id;openDetail(t.id);notify('Title saved. You can now log your viewing progress.');return true}
 function openDetail(id){if(addingTitleId&&addingTitleId!==id)addingTitleId=null;activeId=id;renderDetail(id)}
-async function saveViewingEdit(t,message){const adding=addingTitleId===t.id;if(!await save(t,{close:!adding,message}))return false;if(adding){openDetail(t.id);notify(message+' saved on this device')}return true}
+async function saveViewingEdit(t,message){const adding=addingTitleId===t.id;if(!await save(t,{close:!adding,message}))return false;if(adding){openDetail(t.id);notify(message+' saved online')}return true}
 function old_renderDetail(id,preserve=false){let t=db.items[id];if(!t)return closeModal();let i=info(t),opened=preserve?[...$('modalBody').querySelectorAll('details[open]')].map(x=>x.dataset.season):[],scroll=preserve?$('modal').scrollTop:0,bodyScroll=preserve?$('modalBody').scrollTop:0,draft=preserve?Object.fromEntries(['drating','dstatus','dnotes','dalias'].filter(k=>$(k)).map(k=>[k,$(k).value])):{};let seasons=Object.values(t.seasons||{}).sort((a,b)=>a.number-b.number);modal(addingTitleId===id?'Log viewing progress':'Viewing details',`<div class="detailhero">${poster(t)}<div class="grow"><h2>${esc(t.title)}</h2><div class="meta">${t.type==='tv'?'TV show':'Movie'} ${esc(t.year||'')} ${t.catalogStatus?' · '+esc(t.catalogStatus):''}</div><span class="tag">${i.status}</span>${t.type==='tv'?releaseHTML(i):''}<div class="meta">${i.last?'Last watched: '+esc(dateText(i.last)):i.started?'Watched · date unknown':'Not watched yet'}</div>${t.type==='tv'?`<div class="meta">${i.complete} of ${i.seasons} seasons complete · ${i.watched} of ${i.total} episodes</div><div class="bar"><i style="width:${i.total?i.watched/i.total*100:0}%"></i></div>`:''}</div></div>${addingTitleId===id?`<div class="panel add-progress-hint"><strong>Title added to your library</strong><p>${t.type==='tv'?'Use Watched all episodes to log every released episode at once, or expand a season for individual progress.':'Mark the movie watched if you have already seen it.'} Progress saves automatically. Close this window when finished, or save personal details below.</p></div>`:''}${i.next&&i.started?`<div class="panel"><strong>Continue watching</strong><p>Season ${i.next.season}, Episode ${i.next.number} · ${esc(i.next.title)}</p><button class="primary" onclick="toggleEpisode('${esc(id)}','${esc(i.next.id)}',true)">Mark episode watched</button></div>`:''}${t.type==='movie'?`<div class="section"><button class="primary" onclick="toggleMovie('${esc(id)}')">${t.movieWatched?'Mark unwatched':'Mark watched now'}</button> <button onclick="editDate('${esc(id)}','movie')">${t.movieWatched?'Edit viewing date':'Log past viewing'}</button></div>`:`<div class="section split"><h3>Seasons & episodes</h3>${t.source==='maze'?`<button class="ghost" onclick="refreshTitle('${esc(id)}',this)">Refresh</button>`:`<button class="ghost" onclick="seasonEditor('${esc(id)}')">+ Season / edit</button>`}</div>${seasons.length?seasons.map(s=>seasonHTML(t,s,opened)).join(''):'<p class="notice">No episodes yet. Add a season to start tracking.</p>'}${i.upcoming?`<p class="notice">${i.upcoming} upcoming episode(s) listed in the catalogue.</p>`:''}`}<div class="section"><h3>Personal details</h3><div class="formgrid"><div class="field"><label for="drating">Rating / 10</label><input id="drating" type="number" min="0" max="10" step="0.5" value="${esc(t.rating??'')}"></div><div class="field"><label for="dstatus">Library status</label><select id="dstatus"><option value="watchlist" ${!['paused','dropped'].includes(t.status)?'selected':''}>Automatic</option><option value="paused" ${t.status==='paused'?'selected':''}>On hold</option><option value="dropped" ${t.status==='dropped'?'selected':''}>Dropped</option></select></div><div class="field full"><label for="dnotes">Notes</label><textarea id="dnotes" rows="3" placeholder="What did you think?">${esc(t.notes||'')}</textarea></div><div class="field full"><label for="dalias">Alternate titles (comma-separated)</label><input id="dalias" value="${esc((t.aliases||[]).join(', '))}"></div></div><div class="row"><button class="primary" onclick="saveDetails('${esc(id)}')" >${addingTitleId===id?'Save details & finish':'Save details'}</button><button class="danger ghost" onclick="removeItem('${esc(id)}')">Remove title</button>${safeUrl(t.sourceUrl)?`<a class="tiny" href="${esc(safeUrl(t.sourceUrl))}" target="_blank" rel="noopener">Catalogue source</a>`:''}</div></div>`);$('modal').scrollTop=scroll;$('modalBody').scrollTop=bodyScroll;for(const [k,v] of Object.entries(draft))if($(k))$(k).value=v}
 function seasonHTML(t,s,opened){let w=s.episodes.filter(e=>e.watched).length,tot=s.episodes.length,a=s.episodes.filter(available).length;return `<details class="season" data-season="${s.number}" ${opened.includes(String(s.number))?'open':''}><summary><div class="grow"><strong>Season ${s.number}</strong><div class="meta">${w} of ${tot} episodes watched${a<tot?' · '+(tot-a)+' upcoming':''}</div></div><span class="tag ${w===tot&&tot?'':'neutral'}">${w===tot&&tot?'Watched':w?'In progress':'Not watched'}</span></summary><div class="seasonbody"><div class="row"><button class="primary" onclick="markSeason('${esc(t.id)}',${s.number},true)">Mark released episodes watched</button><button class="ghost" onclick="seasonDate('${esc(t.id)}',${s.number})">Past date</button>${w?`<button class="ghost" onclick="markSeason('${esc(t.id)}',${s.number},false)">Clear season</button>`:''}</div>${s.episodes.sort((a,b)=>a.number-b.number).map(e=>`<div class="episode"><input type="checkbox" aria-label="Mark season ${e.season} episode ${e.number} watched" ${e.watched?'checked':''} ${!available(e)&&!e.watched?'disabled':''} onchange="toggleEpisode('${esc(t.id)}','${esc(e.id)}',this.checked)"><div class="grow"><strong>E${String(e.number).padStart(2,'0')} · ${esc(e.title)}</strong><div class="meta">${e.watched?esc(dateText(e.watched.at)):!available(e)?'Upcoming · '+(e.airdate?esc(e.airdate):'Date not announced'):e.airdate?'Aired '+esc(e.airdate):'Not watched'}</div></div>${available(e)||e.watched?`<button class="ghost" onclick="editDate('${esc(t.id)}','${esc(e.id)}')">${e.watched?'Edit date':'Date'}</button>`:''}</div>`).join('')}</div></details>`}
 function toggleEpisode(id,eid,on){let t=copyTitle(id),e=episodes(t).find(e=>e.id===eid);if(!e)return;e.watched=on?{at:now()}:null;save(t,{close:false,message:'Episode progress'})}
@@ -484,7 +429,7 @@ function selectNoteCategory(id){
 }
 function renderNotepad(){
   installNoteStyles();
-  $('main').innerHTML=renderPageHeader('Your space','Notepad','',`<div class="row np-header-actions"><button class="ghost" onclick="openBulkNoteImport()">Bulk import</button><button class="primary" onclick="editNote()">+ New note</button></div>`)+`<div id="notepadSync">${syncPanel()}</div><div class="np-workspace"><aside class="np-sidebar" aria-label="Note categories"><div class="np-sidebar-head"><strong>Categories</strong><button type="button" onclick="manageNoteCategories()">Manage</button></div><div id="noteCategories" class="np-categories"></div></aside><section class="np-main" aria-label="Notes"><div id="noteHeading" class="np-head"></div><div class="toolbar"><input id="noteSearch" type="search" placeholder="Search notes…" aria-label="Search notes" value="${esc(noteQuery)}" oninput="noteQuery=this.value;renderNoteList()"><select aria-label="Sort notes" onchange="noteSort=this.value;renderNoteList()"><option value="recent" ${noteSort==='recent'?'selected':''}>Recently edited</option><option value="title" ${noteSort==='title'?'selected':''}>Title A–Z</option><option value="created" ${noteSort==='created'?'selected':''}>Recently created</option></select></div><div id="noteList"></div><p class="notice">Notes and categories are shared publicly, just like your viewing library. Do not enter passwords or sensitive information.</p></section></div>`;
+  $('main').innerHTML=renderPageHeader('Your space','Notepad','',`<div class="row np-header-actions"><button class="ghost" onclick="openBulkNoteImport()">Bulk import</button><button class="primary" onclick="editNote()">+ New note</button></div>`)+`<div id="notepadSync">${syncPanel()}</div><div class="np-workspace"><aside class="np-sidebar" aria-label="Note categories"><div class="np-sidebar-head"><strong>Categories</strong><button type="button" onclick="manageNoteCategories()">Manage</button></div><div id="noteCategories" class="np-categories"></div></aside><section class="np-main" aria-label="Notes"><div id="noteHeading" class="np-head"></div><div class="toolbar"><input id="noteSearch" type="search" placeholder="Search notes…" aria-label="Search notes" value="${esc(noteQuery)}" oninput="noteQuery=this.value;renderNoteList()"><select aria-label="Sort notes" onchange="noteSort=this.value;renderNoteList()"><option value="recent" ${noteSort==='recent'?'selected':''}>Recently edited</option><option value="title" ${noteSort==='title'?'selected':''}>Title A–Z</option><option value="created" ${noteSort==='created'?'selected':''}>Recently created</option></select></div><div id="noteList"></div><p class="notice">Notes and categories are public until owner-only rules are published. Do not enter passwords or sensitive information.</p></section></div>`;
   renderNoteList();
 }
 function old_renderNoteList(){
@@ -519,67 +464,82 @@ async function deleteNoteCategory(id){
   if(noteCategoryFilter===id)noteCategoryFilter='';
   renderNoteList();manageNoteCategories();notify('Category deleted. Notes kept.');return true;
 }
-function old_renderSettings(){$('main').innerHTML=renderPageHeader('Preferences','Settings','Manage your library and backups.')+`<div id="settingsSync">${syncPanel()}</div><div class="panel"><h3>Library access</h3><p class="muted">Your library is public. Anyone with access can view or change its records. Avoid private notes and keep backups.</p></div><div class="panel"><h3>Movie catalogue</h3><p class="muted">Save a TMDB API key or read access token once to enable movie search on every device. The key will be publicly readable in Firebase.</p><div class="field"><label for="tmdbKey">TMDB credential</label><input id="tmdbKey" type="password" value="${esc(db.items[TMDB_SHARED_ID]?.credential?'':movieCredential())}" placeholder="Paste TMDB key or read access token" autocomplete="off"></div><button class="primary" onclick="saveSharedMovieCredential()">Save key for all devices</button><p class="notice" id="tmdbSharedStatus" role="status"></p><p class="notice">This product uses the TMDB API but is not endorsed or certified by TMDB. TV metadata provided by <a href="https://www.tvmaze.com/" target="_blank" rel="noopener">TVmaze</a> (CC BY-SA).</p></div><div class="panel"><h3>Backup and restore</h3><p class="muted">Download your complete library, including season progress, timestamps and Notepad entries. Import merges records by title ID and latest modification.</p><div class="settingbuttons"><button class="primary" onclick="exportData()">Export JSON</button><button onclick="$('fileInput').click()">Import JSON</button></div></div><div class="panel"><h3>Install on your phone</h3><p class="muted">Open the hosted website in Chrome and use Add to Home screen or Install app.</p><button onclick="installApp()">Install app</button></div>`;updateMovieCredentialStatus()}
-function saveConfig(){try{deviceStorage.setItem(CONFIG,JSON.stringify(config));return true}catch(e){notify('Settings could not be saved on this device');return false}}function exportData(){if(temporaryDevice)return notify('Backup downloads are disabled in temporary mode.');let a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify({version:1,...db,items:Object.fromEntries(Object.entries(db.items).filter(([id])=>id!==TMDB_SHARED_ID)),deleted:Object.fromEntries(Object.entries(db.deleted).filter(([id])=>id!==TMDB_SHARED_ID))},null,2)],{type:'application/json'}));a.href=url;a.download='watch-history-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+function saveConfig(){deviceStorage.setItem(CONFIG,JSON.stringify(config));return true}
 function validRecord(t,id){if(id===CATALOGUE_REPAIR_ID)return repairRecordValid(t,id);if(id===EXTRA_IMPORT_ID)return t?.id===id&&t.type==='watchlist-import'&&t.title==='Recent 100-title watchlist import'&&t.batch==='recent100-v37'&&typeof t.updatedAt==='string';if(t?.type==='collection')return t.id===id&&/^collection-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.length>0&&t.title.length<=80&&typeof t.updatedAt==='string';if(id===TMDB_SHARED_ID)return t?.id===id&&t.type==='catalogue-config'&&t.title==='Shared movie catalogue settings'&&typeof t.credential==='string'&&t.credential.length>0&&t.credential.length<=2048&&/^(?:[a-fA-F0-9]{32}|[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.test(t.credential)&&typeof t.updatedAt==='string';if(t?.type==='note-category')return t.id===id&&/^note-category-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.trim().length>0&&t.title.length<=80&&typeof t.updatedAt==='string';if(t?.type==='note')return t.id===id&&/^note-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.length<=200&&typeof t.text==='string'&&t.text.length<=100000&&typeof t.updatedAt==='string';return t&&t.id===id&&/^[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&['tv','movie'].includes(t.type)&&t.seasons&&typeof t.seasons==='object'&&Object.values(t.seasons).every(s=>Number.isInteger(s.number)&&Array.isArray(s.episodes)&&s.episodes.every(e=>typeof e.id==='string'&&/^[a-zA-Z0-9_-]+$/.test(e.id)&&Number.isInteger(e.number)&&Number.isInteger(e.season)))}
-function mergeRecord(id,t,deleted){
-  const pending=db.items[id]?.recentSeedPending;
-  if(pending){if(deleted){delete db.items[id];db.deleted[id]=deleted;return true}if(t&&!t.recentSeedPending&&validRecord(t,id)){db.items[id]=t;delete db.deleted[id];return true}}
-  const local=db.items[id]?.updatedAt||db.deleted[id]||'',remote=deleted||t?.updatedAt||'';
-  if(remote>local){if(deleted){delete db.items[id];db.deleted[id]=deleted}else if(validRecord(t,id)){db.items[id]=t;delete db.deleted[id]}else return false;return true}return false;
-}
-$('fileInput').onchange=async e=>{
-  try{const f=e.target.files[0];if(!f)return;
-    const obj=JSON.parse(await f.text());if(obj.version!==1||!obj.items||typeof obj.items!=='object')throw Error('Invalid backup');
-    if(!confirm('Merge this backup into your library?'))return;
-    const result=await mutateLibrary(()=>{
-      for(const [id,t] of Object.entries(obj.items))if(id!==TMDB_SHARED_ID&&validRecord(t,id))mergeRecord(id,t,null);
-      for(const [id,d] of Object.entries(obj.deleted||{}))if(id!==TMDB_SHARED_ID&&typeof d==='string'&&/^[a-zA-Z0-9_-]+$/.test(id))mergeRecord(id,null,d);
-    });
-    if(result.ok){scheduleSync(0);render();notify('Backup merged')}
-  }catch(err){notify('Could not import this backup')}finally{e.target.value=''}
-};
-
 const SHARED_COLLECTION='publicWatchHistory';
 let syncRequested=true,syncTimer=null,retryDelay=2000,cloudStarting=false;
-function recordTime(x){return x?.deletedAt||x?.item?.updatedAt||''}
-function localRecord(id){return db.items[id]?{item:db.items[id],deletedAt:null}:db.deleted[id]?{item:null,deletedAt:db.deleted[id]}:null}
-function scheduleSync(delay=250){if(endingDeviceSession)return;syncRequested=true;if(!storageReady)return;syncVerified=false;updateSyncDisplay();if(syncTimer!==null)clearTimeout(syncTimer);if(navigator.onLine===false){syncTimer=null;return}syncTimer=setTimeout(()=>{syncTimer=null;syncNow()},delay)}
+function recordTime(x){return WatchCloud.stamp(x)}
+function scheduleSync(delay=250){
+ if(endingDeviceSession||!storageReady)return;syncRequested=true;
+ if(syncTimer!==null)clearTimeout(syncTimer);
+ if(navigator.onLine===false){syncTimer=null;return}
+ syncTimer=setTimeout(()=>{syncTimer=null;syncNow()},delay);
+}
 function retrySync(){scheduleSync(retryDelay);retryDelay=Math.min(retryDelay*2,60000)}
-function old_repaintRemote(){if(view==='library'||view==='history'||view==='statistics')render();else if(view==='notepad')renderNoteList();else updateSyncDisplay();if(activeId&&!db.items[activeId])closeModal();checkReleaseAlerts()}
-async function writeShared(id){const fs=cloud.fs,ref=fs.doc(cloud.f,SHARED_COLLECTION,id);const result=await fs.runTransaction(cloud.f,async tx=>{const snap=await tx.get(ref),remote=snap.exists()?snap.data():null,local=localRecord(id);if(local?.item?.recentSeedPending){if(remote)return remote;const item={...local.item,updatedAt:now()};delete item.recentSeedPending;const payload={item:JSON.parse(JSON.stringify(item)),deletedAt:null};tx.set(ref,payload);return payload}if(local&&recordTime(local)>recordTime(remote)){const payload=JSON.parse(JSON.stringify(local));tx.set(ref,payload);return payload}return remote});if(!result)return false;const saved=await mutateLibrary(()=>mergeRecord(id,result.item,result.deletedAt));if(!saved.ok)throw Error(saved.error);return saved.changed}
+function old_repaintRemote(){if(view==='library'||view==='history'||view==='statistics')render();else if(view==='notepad')renderNoteList();else updateSyncDisplay();if(activeId&&!db.items[activeId])closeModal()}
 function watchShared(){
-  if(unsub)return;const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION);
-  unsub=fs.onSnapshot(col,{includeMetadataChanges:true},async snapshot=>{
-    const saved=await mutateLibrary(()=>{snapshot.forEach(d=>{const x=d.data();mergeRecord(d.id,x.item,x.deletedAt)});if(!snapshot.metadata.fromCache)reconcileRecentSeeds()});
-    if(!saved.ok){syncVerified=false;syncError='Local database could not save the online updates';retrySync();return}
-    if(snapshot.metadata.fromCache)syncVerified=false;
-    else if(!syncBusy&&!syncRequested&&!snapshot.metadata.hasPendingWrites&&!syncError&&syncLast)syncVerified=true;
-    if(saved.changed){repaintRemote();queueCatalogue()}else updateSyncDisplay()
-  },err=>{syncError=err.message;syncVerified=false;unsub=null;retrySync()})
+ if(unsub||!cloud)return;
+ const {fs,f}=cloud;
+ unsub=fs.onSnapshot(fs.collection(f,SHARED_COLLECTION),{includeMetadataChanges:true},snapshot=>{
+  if(snapshot.metadata.fromCache||snapshot.metadata.hasPendingWrites||endingDeviceSession)return;
+  const generation=serverGeneration,rows=rowsFromSnapshot(snapshot);
+  queueStorageTask(async()=>{
+   if(endingDeviceSession)return;
+   if(generation!==serverGeneration){scheduleSync(0);return}
+   const changed=installCloudRows(rows);hasServerSnapshot=true;syncVerified=true;syncError='';syncLast=now();retryDelay=2000;
+   if(changed){repaintRemote();queueCatalogue()}else updateSyncDisplay();
+  });
+ },err=>{syncError=err.message||String(err);syncVerified=false;hasServerSnapshot=false;unsub=null;updateSyncDisplay();if(err.code!=='permission-denied')retrySync()});
 }
 async function syncNow(){
-  if(endingDeviceSession||!storageReady||navigator.onLine===false||syncBusy)return;
-  if(!cloud){await initCloud();return}
-  syncBusy=true;syncRequested=false;syncVerified=false;updateSyncDisplay();let changed=false,failed=false;
-  try{
-    const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION),snap=await fs.getDocsFromServer(col),remote=new Map();
-    const merged=await mutateLibrary(()=>{snap.forEach(d=>{const x=d.data();remote.set(d.id,x);mergeRecord(d.id,x.item,x.deletedAt)});reconcileRecentSeeds()});
-    if(!merged.ok)throw Error(merged.error);changed=merged.changed;
-    const ids=[...new Set([...Object.keys(db.items),...Object.keys(db.deleted)])];
-    for(const id of ids)if(!disposableImportedTitle(db.items[id])&&(db.items[id]?.recentSeedPending||recordTime(localRecord(id))>recordTime(remote.get(id))))changed=(await writeShared(id))||changed;
-    syncVerified=!syncRequested;syncLast=now();syncError='';retryDelay=2000;watchShared();confirmSaveReceipt();queueCatalogue()
-  }catch(e){failed=true;syncError=e.message||String(e);syncVerified=false}
-  finally{syncBusy=false;if(changed)repaintRemote();if(failed)retrySync();else if(syncRequested)scheduleSync(0);else{updateSyncDisplay();automaticBackup();runCatalogueRepair()}}
+ if(endingDeviceSession||!storageReady||navigator.onLine===false||syncBusy)return;
+ if(!cloud){await initCloud();return}
+ syncBusy=true;syncRequested=false;
+ try{
+  await queueStorageTask(async()=>{
+   const {fs,f}=cloud,snap=await fs.getDocsFromServer(fs.collection(f,SHARED_COLLECTION));
+   if(endingDeviceSession)return;
+   serverGeneration++;const changed=installCloudRows(rowsFromSnapshot(snap));
+   hasServerSnapshot=true;syncVerified=true;syncError='';syncLast=now();retryDelay=2000;
+   watchShared();confirmSaveReceipt();if(changed)repaintRemote();else updateSyncDisplay();
+  });
+  if(hasServerSnapshot&&!legacyCheckStarted){legacyCheckStarted=true;checkLegacyCopies().catch(e=>{legacyStatus='Old browser storage could not be checked: '+String(e.message||e);updateLegacyStatus()})}
+  queueCatalogue();
+ }catch(e){
+  syncError=e.message||String(e);syncVerified=false;hasServerSnapshot=false;
+  if(e.code==='permission-denied'){if(unsub){unsub();unsub=null}installCloudRows(new Map());repaintRemote()}
+  else retrySync();
+ }finally{syncBusy=false;updateSyncDisplay();if(syncRequested)scheduleSync(0)}
 }
-
-async function initCloud(){if(!storageReady||cloudStarting||cloud||navigator.onLine===false)return;cloudStarting=true;try{const base='https://www.gstatic.com/firebasejs/12.0.0/';const [app,fs]=await Promise.all([import(base+'firebase-app.js'),import(base+'firebase-firestore.js')]);const instance=app.getApps().find(a=>a.name==='watch-history-public')||app.initializeApp(config.firebase,'watch-history-public');if(endingDeviceSession)return;cloud={fs,f:temporaryDevice?fs.initializeFirestore(instance,{localCache:fs.memoryLocalCache()}):fs.getFirestore(instance)};scheduleSync(0)}catch(e){syncError=e.message;retrySync()}finally{cloudStarting=false;updateSyncDisplay()}}
-function pushRecord(id){scheduleSync();queueCatalogue()}
+async function initCloud(){
+ if(!storageReady||cloudStarting||cloud||navigator.onLine===false||endingDeviceSession)return;
+ cloudStarting=true;try{
+  const base='https://www.gstatic.com/firebasejs/12.0.0/';
+  const [app,fs,authmod]=await Promise.all([import(base+'firebase-app.js'),import(base+'firebase-firestore.js'),import(base+'firebase-auth.js')]);
+  const instance=app.getApps().find(a=>a.name==='watch-history-public')||app.initializeApp(config.firebase,'watch-history-public');
+  if(endingDeviceSession)return;
+  const auth=authmod.initializeAuth(instance,{persistence:authmod.inMemoryPersistence,popupRedirectResolver:authmod.browserPopupRedirectResolver});
+  cloud={fs,f:fs.initializeFirestore(instance,{localCache:fs.memoryLocalCache()}),auth,authmod};
+  await auth.authStateReady();scheduleSync(0);
+ }catch(e){syncError=e.message||String(e);retrySync()}finally{cloudStarting=false;updateSyncDisplay()}
+}
+async function secureSignIn(){
+ if(!cloud?.auth)return notify('Firebase is not connected yet.');
+ try{await cloud.authmod.signInWithPopup(cloud.auth,new cloud.authmod.GoogleAuthProvider());if(unsub){unsub();unsub=null}hasServerSnapshot=false;syncVerified=false;localSaveError='';syncError='';scheduleSync(0);if(view==='settings')renderSettings();notify('Signed in for this page only.')}
+ catch(e){notify('Sign-in failed: '+String(e.message||e))}
+}
+async function secureSignOut(){
+ if(!cloud?.auth||!await flushNote(true)||localSaving)return;
+ if(unsub){unsub();unsub=null}
+ await cloud.authmod.signOut(cloud.auth);installCloudRows(new Map());hasServerSnapshot=false;syncVerified=false;render();scheduleSync(0);
+}
+function pushRecord(){queueCatalogue()}
 window.addEventListener('online',()=>{scheduleSync(0);queueCatalogue(0)});
-window.addEventListener('offline',()=>{syncVerified=false;syncRequested=true;updateSyncDisplay()});
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&storageReady){reloadLocalRecords();scheduleSync(0);queueCatalogue(0);if(view==='library'&&!$('modal').open&&!query.trim())renderLibrary();checkReleaseAlerts()}});
+window.addEventListener('offline',()=>{syncVerified=false;updateSyncDisplay()});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&storageReady&&!endingDeviceSession){scheduleSync(0);queueCatalogue(0)}});
 const RELEASE_ALERT_KEY='watch-history-release-alerts-v1';let releaseAlertSeen={};try{releaseAlertSeen=JSON.parse(deviceStorage.getItem(RELEASE_ALERT_KEY)||'{}')||{}}catch(e){}if(typeof releaseAlertSeen!=='object'||Array.isArray(releaseAlertSeen))releaseAlertSeen={};
-function checkReleaseAlerts(){if(document.visibilityState==='hidden'||$('modal').open||$('navigationDrawer').open)return;const fresh=[];for(const t of all()){if(t.type!=='tv')continue;const i=info(t),ids=i.newReleaseIds||[],previous=new Set(Array.isArray(releaseAlertSeen[t.id])?releaseAlertSeen[t.id]:[]),added=ids.filter(id=>!previous.has(id));if(!added.length)continue;fresh.push({t,count:added.length});releaseAlertSeen[t.id]=[...new Set([...previous,...added])]}if(!fresh.length)return;try{deviceStorage.setItem(RELEASE_ALERT_KEY,JSON.stringify(releaseAlertSeen))}catch(e){}const total=fresh.reduce((n,x)=>n+x.count,0);notify(fresh.length===1?fresh[0].t.title+' · '+total+' new episode'+(total===1?'':'s')+' available':fresh.length+' shows have new releases · '+total+' new episodes')}
+function checkReleaseAlerts(){/* Notifications remain available in the Notifications tab. */}
+
 const UPGRADE_CSS="\n.up-sync{margin-left:auto;font-size:11px;color:var(--muted);white-space:nowrap}.up-sync[data-state=ok]{color:var(--accent)}.up-sync+.header-action{margin-left:0}.up-library-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}.up-library-controls select{width:auto;max-width:100%}.up-size{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}.up-size input{width:100px;padding:0;accent-color:var(--accent)}.up-title-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px;margin:12px 0}.up-title-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;min-width:0;overflow:hidden;display:flex;flex-direction:column}.up-title-open{display:flex;gap:12px;text-align:left;align-items:flex-start;padding:12px;width:100%;background:transparent;border:0;border-radius:0;flex:1;font-weight:400}.up-title-text{min-width:0;flex:1;overflow-wrap:anywhere}.up-title-open .poster{flex:none;width:78px}.up-card-actions{display:flex;gap:5px;padding:7px 9px;border-top:1px solid var(--line);flex-wrap:wrap}.up-card-actions button{font-size:11px;padding:6px 8px}.up-title-grid.poster{grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--poster-size)),1fr))}.up-title-grid.poster .up-title-open{display:block}.up-title-grid.poster .poster{width:100%;aspect-ratio:2/3;margin-bottom:9px}.up-title-grid.list{grid-template-columns:1fr}.up-title-grid.list .up-title-card{flex-direction:row}.up-title-grid.list .up-title-open .poster{width:44px}.up-title-grid.list .up-card-actions{align-items:center;border-top:0}.up-title-grid.detail{grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr))}.up-title-grid.detail .poster{width:110px}.up-library-section{margin:14px 0}.up-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}.up-tiles .panel{margin:0}.up-calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin:14px 0;text-align:center}.up-day{min-height:70px;display:flex;flex-direction:column;align-items:flex-start;gap:5px;padding:8px;min-width:0;background:var(--panel2)}.up-day .meta{font-size:10px;overflow-wrap:anywhere;text-align:left}.up-day.today{border-color:var(--accent);color:var(--accent)}.up-day.blank{background:transparent;border:0}.up-checks{display:flex;flex-wrap:wrap;gap:12px;margin:14px 0}.up-checks label,.up-checkline{display:flex;align-items:center;gap:8px}.up-checks input,.up-checkline input{width:19px;height:19px;flex:none;accent-color:var(--accent)}.up-statbar{display:grid;grid-template-columns:minmax(65px,1fr) minmax(50px,2fr) auto;gap:9px;align-items:center;font-size:12px;margin:12px 0}.up-statbar span{overflow-wrap:anywhere}.up-cast{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:9px;margin:12px 0}.up-cast>div{padding:9px;background:var(--panel2);border-radius:8px}.up-note{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--panel);display:flex;flex-direction:column;min-width:0}.up-note .note-card{border:0;background:transparent;border-radius:0;width:100%;flex:1}.up-note.green{background:#20392f}.up-note.blue{background:#1e304d}.up-note.purple{background:#362945}.up-note.amber{background:#3c3320}.up-note.rose{background:#412a35}.up-format{gap:5px}.up-format button{padding:6px 9px;font-size:12px}.up-rich-preview{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px 0;min-height:30px}.up-rich-preview mark{background:#e5ce70;color:#161616}.up-rich-preview .up-checkline{margin:5px 0}.up-full-note{width:calc(100% - 12px);max-height:96dvh;height:96dvh}.up-full-note .note-editor{min-height:50dvh}.up-stats{margin-bottom:8px}[hidden]{display:none!important}\n@media(max-width:720px){.up-sync{font-size:10px}.up-title-grid,.up-title-grid.detail{grid-template-columns:1fr}.up-title-grid.poster{grid-template-columns:repeat(2,minmax(0,1fr))}.up-title-grid.list .up-title-card{flex-direction:column}.up-title-grid.list .up-card-actions{border-top:1px solid var(--line)}.up-day{padding:5px;min-height:54px}.up-day .meta{font-size:9px}.up-library-controls select{max-width:100%;flex:1}.up-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.up-size input{width:75px}.up-size{font-size:11px}.up-card-actions button{padding:7px 8px}}\n";
 
 /* Personal workspace upgrade. Existing record IDs, storage keys and sync protocol are retained. */
@@ -818,7 +778,7 @@ function themePreview(k,p){
 }
 function designSettings(){
   const panel=document.createElement('section');panel.className='panel design-settings';
-  panel.innerHTML='<div class="split"><div><h2>Appearance studio</h2><p class="muted">Choose a colour palette, interface design and reading density.</p></div><button class="ghost" onclick="resetVisualDesign()">Reset appearance</button></div>'+['Dark','Light'].map(group=>'<h3 class="design-subtitle">'+group+' themes</h3><div class="theme-gallery">'+Object.entries(themes).filter(([k,p])=>p.group===group).map(([k,p])=>themePreview(k,p)).join('')+'</div>').join('')+'<h3 class="design-subtitle">Interface designs</h3><div class="design-gallery">'+Object.entries(workspaceDesigns).map(([k,d])=>'<button class="design-choice '+(prefs.design===k?'selected':'')+'" data-style="'+k+'" aria-pressed="'+(prefs.design===k)+'" onclick="setWorkspacePref(\'design\',this.dataset.style)"><span class="design-mini mini-'+k+'"><i></i><i></i><i></i></span><strong>'+esc(d.name)+'</strong><span class="meta">'+esc(d.desc)+'</span></button>').join('')+'</div><div class="design-controls"><div class="field"><label for="densityChoice">Spacing</label><select id="densityChoice" onchange="setWorkspacePref(\'density\',this.value)">'+[['compact','Compact'],['normal','Comfortable'],['spacious','Spacious']].map(([k,l])=>'<option value="'+k+'" '+(prefs.density===k?'selected':'')+'>'+l+'</option>').join('')+'</select></div><div class="field"><label for="fontChoice">Typography</label><select id="fontChoice" onchange="setWorkspacePref(\'font\',this.value)">'+[['system','System sans-serif'],['rounded','Rounded sans-serif'],['serif','Serif'],['mono','Monospace']].map(([k,l])=>'<option value="'+k+'" '+(prefs.font===k?'selected':'')+'>'+l+'</option>').join('')+'</select></div><div class="field"><label for="customAccent">Custom accent colour</label><input type="color" id="customAccent" value="'+esc(/^#[0-9a-f]{6}$/i.test(prefs.accent||'')?prefs.accent:((themes[prefs.theme]||themes.slate).accent))+'" onchange="setWorkspacePref(\'accent\',this.value)"></div></div><div class="row"><button onclick="setWorkspacePref(\'accent\',\'\')">Use theme accent</button><button onclick="fullscreenWorkspace()">Toggle full screen</button></div><p class="notice">Appearance is stored in this browser. Custom colours are adjusted automatically when needed for text contrast.</p>';
+  panel.innerHTML='<div class="split"><div><h2>Appearance studio</h2><p class="muted">Choose a colour palette, interface design and reading density.</p></div><button class="ghost" onclick="resetVisualDesign()">Reset appearance</button></div>'+['Dark','Light'].map(group=>'<h3 class="design-subtitle">'+group+' themes</h3><div class="theme-gallery">'+Object.entries(themes).filter(([k,p])=>p.group===group).map(([k,p])=>themePreview(k,p)).join('')+'</div>').join('')+'<h3 class="design-subtitle">Interface designs</h3><div class="design-gallery">'+Object.entries(workspaceDesigns).map(([k,d])=>'<button class="design-choice '+(prefs.design===k?'selected':'')+'" data-style="'+k+'" aria-pressed="'+(prefs.design===k)+'" onclick="setWorkspacePref(\'design\',this.dataset.style)"><span class="design-mini mini-'+k+'"><i></i><i></i><i></i></span><strong>'+esc(d.name)+'</strong><span class="meta">'+esc(d.desc)+'</span></button>').join('')+'</div><div class="design-controls"><div class="field"><label for="densityChoice">Spacing</label><select id="densityChoice" onchange="setWorkspacePref(\'density\',this.value)">'+[['compact','Compact'],['normal','Comfortable'],['spacious','Spacious']].map(([k,l])=>'<option value="'+k+'" '+(prefs.density===k?'selected':'')+'>'+l+'</option>').join('')+'</select></div><div class="field"><label for="fontChoice">Typography</label><select id="fontChoice" onchange="setWorkspacePref(\'font\',this.value)">'+[['system','System sans-serif'],['rounded','Rounded sans-serif'],['serif','Serif'],['mono','Monospace']].map(([k,l])=>'<option value="'+k+'" '+(prefs.font===k?'selected':'')+'>'+l+'</option>').join('')+'</select></div><div class="field"><label for="customAccent">Custom accent colour</label><input type="color" id="customAccent" value="'+esc(/^#[0-9a-f]{6}$/i.test(prefs.accent||'')?prefs.accent:((themes[prefs.theme]||themes.slate).accent))+'" onchange="setWorkspacePref(\'accent\',this.value)"></div></div><div class="row"><button onclick="setWorkspacePref(\'accent\',\'\')">Use theme accent</button><button onclick="fullscreenWorkspace()">Toggle full screen</button></div><p class="notice">Appearance lasts for this page only. Custom colours are adjusted automatically when needed for text contrast.</p>';
   return panel;
 }
 function setWorkspacePref(key,value){prefs[key]=value;config.workspace=prefs;saveConfig();applyWorkspacePrefs();if(view==='library')renderLibrary();else if(view==='settings')renderSettings();renderNav()}
@@ -827,7 +787,7 @@ function renderNav(){
   $('nav').innerHTML=ordered.filter(([v])=>v==='settings'||v===view||!prefs.hiddenNav.includes(v)).map(([v,label])=>'<button class="'+(view===v?'active':'')+'" '+(view===v?'aria-current="page"':'')+' onclick="go(\''+v+'\')"><span>'+esc(label)+(v==='alerts'&&unreadAlerts().length?' ('+unreadAlerts().length+')':'')+'</span><span class="nav-chevron" aria-hidden="true">›</span></button>').join('');
 }
 function render(){
-  const extra={calendar:renderCalendar,alerts:renderAlerts,collections:renderCollections,recommend:renderRecommendations,global:renderGlobal,trash:renderTrash};
+  const extra={calendar:renderCalendar,alerts:renderAlerts,collections:renderCollections,recommend:renderRecommendations,global:renderGlobal};
   if(extra[view]){$('currentSection').textContent=navs.find(x=>x[0]===view)?.[1]||'';extra[view]();}else old_render();
   renderNav();updateWorkspaceSync();
 }
@@ -837,27 +797,17 @@ async function recordUpdate(t,quiet=false){
     if(draft.items[id]!==previous||draft.deleted[id]!==deleted)throw Error('This item changed. Reopen it and try again.');
     draft.items[id]={...t,updatedAt:localRecordStamp(previous,deleted)};delete draft.deleted[id];
   });
-  if(!saved.ok)return false;pushRecord(id);if(!quiet)notify('Saved on this device');return true;
+  if(!saved.ok)return false;pushRecord(id);if(!quiet)notify('Saved online');return true;
 }
 async function moveToTrash(id){
-  const t=db.items[id];if(!t||t.trashedAt)return false;
-  if(t.type!=='note'&&!confirm('Move this item to the recycle bin? You can restore it later.'))return false;
-  if(!await recordUpdate({...t,trashedAt:now()},true))return false;
-  if(noteSession?.id===id){noteSession=null;clearTimeout(autosaveTimer)}
-  await closeModal();render();notify('Moved to recycle bin');return true;
+ const t=db.items[id];if(!t||t.trashedAt)return false;
+ if(!confirm('Permanently delete "'+t.title+'"? There is no undo.'))return false;
+ if(!await deleteLocalRecord(id,t))return false;
+ if(noteSession?.id===id){noteSession=null;clearTimeout(autosaveTimer)}
+ await closeModal();render();notify('Deleted online');return true;
 }
-function removeItem(id){moveToTrash(id)}
-async function deleteNote(id){if(!await flushNote(true))return;const target=noteSession?.id||id;return moveToTrash(target)}
-async function restoreTrash(id){const t=db.items[id];if(!t?.trashedAt)return;const restored={...t};delete restored.trashedAt;if(await recordUpdate(restored,true)){render();notify('Item restored')}}
-async function purgeTrash(id){
-  const t=db.items[id];if(!t?.trashedAt||!confirm('Permanently delete this item from all devices?'))return;
-  if(!await deleteLocalRecord(id,t))return;renderTrash();notify('Permanently deleted')
-}
-
-function renderTrash(){
-  const items=Object.values(db.items).filter(t=>t.trashedAt&&['tv','movie','note'].includes(t.type)).sort((a,b)=>b.trashedAt.localeCompare(a.trashedAt));
-  $('main').innerHTML=renderPageHeader('','Recycle bin','')+'<div class="panel"><h3>Deleted items · '+items.length+'</h3><p class="muted">Items remain here until you permanently delete them.</p>'+ (items.map(t=>'<div class="historyline"><div class="grow"><strong>'+esc(t.title)+'</strong><div class="meta">'+esc(t.type)+' · '+esc(dateText(t.trashedAt))+'</div></div><button data-id="'+esc(t.id)+'" onclick="restoreTrash(this.dataset.id)">Restore</button><button class="danger ghost" data-id="'+esc(t.id)+'" onclick="purgeTrash(this.dataset.id)">Delete forever</button></div>').join('')||'<p class="muted">Nothing in the recycle bin.</p>')+'</div>';
-}
+function removeItem(id){return moveToTrash(id)}
+async function deleteNote(id){if(!await flushNote(true))return;return moveToTrash(noteSession?.id||id)}
 function collections(){return Object.values(db.items).filter(t=>t.type==='collection').sort((a,b)=>a.title.localeCompare(b.title))}
 function createCollection(){
   activeId=null;modal('New collection','<form id="collectionForm"><div class="field"><label for="collectionName">Name</label><input id="collectionName" maxlength="80" required></div><button class="primary">Create</button></form>');
@@ -910,7 +860,7 @@ function renderLibrary(){
   if(summary){if(!prefs.summary)summary.hidden=true;else{const a=all(),n=a.filter(t=>{const i=info(t);return i.newSeason||i.newEpisodes}).length;const b=document.createElement('button');b.className='watching-shortcut '+(n?'has-releases ':'')+(filter==='new'?'summary-selected':'');b.onclick=()=>{collectionFilter='';query='';selectLibraryFilter('new')};b.innerHTML='<span class="watching-count">'+n+'</span><span class="watching-summary-text"><strong>New Releases</strong><span class="meta">Newly available episodes and seasons</span></span>';summary.appendChild(b);summary.style.gridTemplateColumns='repeat(3,minmax(0,1fr))'}}
   if(toolbar){const extra=document.createElement('div');extra.className='up-library-controls';extra.innerHTML='<label class="sr-only" for="layoutMode">Library layout</label><select id="layoutMode" onchange="setWorkspacePref(\'layout\',this.value)"><option value="compact">Compact cards</option><option value="poster">Poster grid</option><option value="list">List</option><option value="detail">Detailed cards</option></select><label class="up-size">Card size <input type="range" min="120" max="260" value="'+Number(prefs.size)+'" oninput="prefs.size=+this.value;applyWorkspacePrefs()" onchange="setWorkspacePref(\'size\',+this.value)"></label><select aria-label="Collection filter" onchange="collectionFilter=this.value;renderCards()"><option value="">All collections</option>'+collections().map(c=>'<option value="'+esc(c.id)+'" '+(collectionFilter===c.id?'selected':'')+'>'+esc(c.title)+'</option>').join('')+'</select><button onclick="go(\'collections\')">Collections</button>';toolbar.after(extra);$('layoutMode').value=prefs.layout}
   if($('libraryCatalogueType'))$('libraryCatalogueType').value=librarySearchKind;
-  if(!query.trim()&&(filter==='Watchlist'||!currentRepair()||repairBusy))$('cards')?.insertAdjacentHTML('beforebegin',repairPanelHTML());
+  // Retired old one-time seed repair.
   if(query.trim())queueSearch(query,librarySearchKind,true);else{cancelSearch();setLibrarySearchMode(false);renderCards()}
 }
 function renderCards(){
@@ -1258,44 +1208,10 @@ async function commitRepairOutcome(index,candidate,unavailable=false){
     if(!db.items[CATALOGUE_REPAIR_ID]||db.items[CATALOGUE_REPAIR_ID].updatedAt<=outcome.marker.updatedAt)db.items[CATALOGUE_REPAIR_ID]=outcome.marker;
   });if(!saved.ok)throw Error(saved.error);
 }
-async function runCatalogueRepair(retry=false){
-  if(repairBusy||!cloud||!syncVerified||navigator.onLine===false||document.visibilityState==='hidden')return;
-  if(!retry&&repairRan)return;
-  const previous=currentRepair();if(!retry&&previous&&previous.targets.every(i=>previous.outcomes[i]))return;
-  repairBusy=true;repairRan=true;repairStatus='Checking your saved titles…';updateRepairPanel();
-  try{
-    let r=currentRepair()||await prepareCatalogueRepair();
-    if(!r)throw Error('Import plan unavailable');
-    if(view==='library'&&!query.trim()&&!$('modal').open){filter='Watchlist';renderLibrary()}
-    const todo=r.targets.filter(i=>!r.outcomes[i]||retry&&r.outcomes[i]==='unavailable');
-    let checked=0,failures=0;
-    for(const i of todo){
-      if(navigator.onLine===false||document.visibilityState==='hidden'){repairPaused=true;break}
-      const p=REPAIR_PICKS[i];
-      if(p[0]==='movie'&&!movieCredential()){repairNeedsKey=true;continue;}
-      repairStatus='Searching '+p[1]+' ('+(checked+1)+' / '+todo.length+')…';updateRepairPanel();
-      try{
-        if(savedRepairMatch(p,currentRepair()))await commitRepairOutcome(i,null);
-        else{
-          const t=await searchCataloguePick(p);
-          await commitRepairOutcome(i,t,!t);
-        }
-      }catch(e){failures++;repairStatus='Some catalogue requests failed; retry to continue.'}
-      checked++;
-      if(checked%4===0&&view==='library'&&!query.trim()&&!$('modal').open)renderLibrary();
-      // Avoid competing with catalogue refresh and keep API request rates modest.
-      await new Promise(resolve=>setTimeout(resolve,650));
-    }
-    repairStatus=failures?failures+' search or save request(s) failed. Use Retry to continue.':'No manual placeholder cards were added.';
-  }catch(e){repairStatus='Import stopped: '+String(e.message||e).slice(0,180)}
-  finally{repairBusy=false;if(repairPaused){repairRan=false;repairPaused=false}if(view==='library'&&!query.trim()&&!$('modal').open)renderLibrary();else updateRepairPanel();scheduleSync(0);queueCatalogue()}
-}
-function retryCatalogueRepair(){
-  repairRan=false;if(!cloud||!syncVerified){repairStatus='Connecting to Firebase…';updateRepairPanel();scheduleSync(0);return}
-  runCatalogueRepair(true);
-}
+async function runCatalogueRepair(){return false}
+function retryCatalogueRepair(){notify('Use Search to add new titles.')}
 function suggestedPanelHTML(){
-  const groups=['tv','movie'].map(kind=>'<section><h3>'+(kind==='tv'?'TV Shows':'Movies')+'</h3><div class="suggested-watchlist-grid">'+WATCHLIST_PICKS.map((p,i)=>({p,i})).filter(({p})=>p[0]===kind).map(({p,i})=>{const existing=suggestedExisting(p);return '<label class="suggested-pick"><input type="checkbox" data-index="'+i+'" '+(existing?'disabled':'checked')+'><span><strong>'+esc(p[1])+' ('+esc(p[2])+')</strong><small>'+esc(existing?(existing.trashedAt?'In recycle bin — not changed':'Already in library — not changed'):p[3])+'</small></span></label>'}).join('')+'</div></section>').join('');
+  const groups=['tv','movie'].map(kind=>'<section><h3>'+(kind==='tv'?'TV Shows':'Movies')+'</h3><div class="suggested-watchlist-grid">'+WATCHLIST_PICKS.map((p,i)=>({p,i})).filter(({p})=>p[0]===kind).map(({p,i})=>{const existing=suggestedExisting(p);return '<label class="suggested-pick"><input type="checkbox" data-index="'+i+'" '+(existing?'disabled':'checked')+'><span><strong>'+esc(p[1])+' ('+esc(p[2])+')</strong><small>'+esc(existing?(existing.trashedAt?'Previously deleted — not changed':'Already in library — not changed'):p[3])+'</small></span></label>'}).join('')+'</div></section>').join('');
   return '<div class="panel" id="suggestedWatchlist"><h2>Suggested watchlist</h2><p class="muted">Science-fiction mysteries, controlled societies and hidden histories, released in 2021 or later. Select titles to add as unwatched. Existing titles and viewing progress are never replaced.</p><div class="suggested-watchlist-columns">'+groups+'</div><div class="row"><button class="primary" id="suggestedAdd" onclick="addSuggestedWatchlist(this)">Add selected to Watchlist</button><button class="ghost" onclick="go(\'library\');selectLibraryFilter(\'Watchlist\')">Open Watchlist</button></div><p id="suggestedStatus" class="notice" role="status" aria-live="polite"></p></div>';
 }
 async function resolveSuggestedTitle(p){const t=await searchCataloguePick(p);if(!t)throw Error('No exact catalogue match with a poster');return t}
@@ -1311,24 +1227,14 @@ async function addSuggestedWatchlist(button){
   try{
     say('Checking your online library before adding titles…');
     const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION),snapshot=await fs.getDocsFromServer(col);
-    const merged=await mutateLibrary(()=>{snapshot.forEach(d=>{const x=d.data();mergeRecord(d.id,x.item,x.deletedAt)})});
-    if(!merged.ok)throw Error(merged.error);
+    await queueStorageTask(()=>{serverGeneration++;installCloudRows(rowsFromSnapshot(snapshot));hasServerSnapshot=true});
     for(const [i,p] of selected.entries()){
       say('Checking '+(i+1)+' of '+selected.length+': '+p[1]+'…');
       if(suggestedExisting(p)){skipped++;continue}
       try{
         const t=await resolveSuggestedTitle(p);
         if(suggestedExisting(p)||db.items[t.id]||db.deleted[t.id]){skipped++;continue}
-        const ref=fs.doc(cloud.f,SHARED_COLLECTION,t.id);
-        const outcome=await fs.runTransaction(cloud.f,async tx=>{
-          const snap=await tx.get(ref);
-          if(snap.exists())return {created:false,record:snap.data()};
-          if(suggestedExisting(p)||db.items[t.id]||db.deleted[t.id])return {created:false,record:null};
-          const record={item:JSON.parse(JSON.stringify(t)),deletedAt:null};
-          tx.set(ref,record);return {created:true,record};
-        });
-        if(outcome.record){const saved=await mutateLibrary(()=>mergeRecord(t.id,outcome.record.item,outcome.record.deletedAt));if(!saved.ok)throw Error(saved.error)}
-        if(outcome.created)added++;else skipped++;
+        if(await recordUpdate(t,true))added++;else failed.push(p[1]+': cloud save failed');
       }catch(e){failed.push(p[1]+': '+(e.message||'unavailable'))}
       await new Promise(r=>setTimeout(r,250));
     }
@@ -1394,20 +1300,20 @@ async function trashCategoryNotes(categoryId){
   if(!notes.length){notify('No notes to delete in this category');return false}
   const name=categoryId?noteCategoryPath(categoryId):'Uncategorized';
   const count=notes.length,archived=notes.filter(t=>t.archived).length;
-  const message='Move all '+count.toLocaleString()+' '+(count===1?'note':'notes')+' in "'+name+'" to the recycle bin?'
+  const message='Permanently delete all '+count.toLocaleString()+' '+(count===1?'note':'notes')+' in "'+name+'"?'
     +(archived?'\n\nThis includes '+archived.toLocaleString()+' archived '+(archived===1?'note.':'notes.'):'')
     +'\n\nAll notes in this exact category are affected, even if hidden by search, pin or archive filters. Subcategories, other categories and the category itself will remain unchanged.'
-    +'\n\nThe deletion will sync across your devices. You can restore the notes from the recycle bin.';
+    +'\n\nThe deletion is permanent across devices. There is no undo.';
   if(!confirm(message))return false;
   const stamp=now();
   const saved=await mutateLibrary(draft=>{
     const current=categoryNotesToDelete(categoryId);
     if(current.length!==notes.length||notes.some(t=>draft.items[t.id]!==t))throw Error('The category contents changed. Review and confirm again.');
-    for(const t of notes){draft.items[t.id]={...t,trashedAt:stamp,updatedAt:localRecordStamp(t,draft.deleted[t.id])};delete draft.deleted[t.id]}
+    for(const t of notes){delete draft.items[t.id];delete draft.deleted[t.id]}
   });
   if(!saved.ok)return false;
   scheduleSync(0);renderNoteList();
-  notify(count.toLocaleString()+' '+(count===1?'note':'notes')+' moved to the recycle bin on this device · syncing online');
+  notify(count.toLocaleString()+' '+(count===1?'note':'notes')+' deleted online');
   return true;
 }
 
@@ -1476,18 +1382,18 @@ async function trashNoteGroup(anchorId){
   const members=allNotes().filter(t=>t.noteBatch?.id===info.id),batch=collectNoteBatch(anchorId,false,members);
   if(!members.length||batch.state==='conflict'){notify('The group has conflicting part information. Delete the affected notes individually.');return false}
   const count=members.length,outside=noteCategoryFilter==='all'?0:members.filter(t=>noteCategoryId(t)!==noteCategoryFilter).length,archived=members.filter(t=>t.archived).length;
-  if(!confirm('Move all '+count.toLocaleString()+' remaining parts of "'+info.name+'" to the recycle bin?'
+  if(!confirm('Permanently delete all '+count.toLocaleString()+' remaining parts of "'+info.name+'"?'
     +(outside?'\n\nThis includes '+outside+' part(s) in other categories.':'')
     +(archived?'\n\nThis includes '+archived+' archived part(s).':'')
-    +'\n\nOnly this imported group will be affected. Notes in other groups and the categories themselves remain unchanged. This change syncs across devices and can be restored from the recycle bin.'))return false;
+    +'\n\nOnly this imported group will be affected. Notes in other groups and the categories themselves remain unchanged. The deletion is permanent across devices.'))return false;
   const stamp=now(),saved=await mutateLibrary(draft=>{
     const current=allNotes().filter(t=>t.noteBatch?.id===info.id);
     if(current.length!==members.length||members.some(t=>draft.items[t.id]!==t))throw Error('This group changed. Review it and confirm again.');
-    for(const t of members){draft.items[t.id]={...t,trashedAt:stamp,updatedAt:localRecordStamp(t,draft.deleted[t.id])};delete draft.deleted[t.id]}
+    for(const t of members){delete draft.items[t.id];delete draft.deleted[t.id]}
   });
   if(!saved.ok)return false;
   noteGroupExpansion.delete(info.id);noteGroupLimits.delete(info.id);
-  scheduleSync(0);renderNoteList();notify(count.toLocaleString()+' parts moved to the recycle bin · syncing online');return true;
+  scheduleSync(0);renderNoteList();notify(count.toLocaleString()+' parts deleted online');return true;
 }
 
 function renderNoteList(){
@@ -1500,7 +1406,7 @@ function renderNoteList(){
   $('noteCategories').innerHTML=filters.map(c=>'<button type="button" class="np-cat '+(noteCategoryFilter===c.id?'active':'')+'" data-id="'+esc(c.id)+'" onclick="selectNoteCategory(this.dataset.id)"><span class="np-cat-name">'+esc(c.title)+'</span><span class="np-count">'+c.count+'</span></button>').join('');
   const q=noteQuery.toLowerCase().trim(),current=filters.find(c=>c.id===noteCategoryFilter),visible=notes.filter(t=>(noteCategoryFilter==='all'||noteCategoryId(t)===noteCategoryFilter)&&(!q||[t.title,t.noteBatch?.name,t.noteBatch?.filename,noteCategoryName(t),t.text].some(v=>String(v||'').toLowerCase().includes(q)))).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(noteSort==='title'?a.title.localeCompare(b.title):String(b[noteSort==='created'?'addedAt':'updatedAt']||'').localeCompare(String(a[noteSort==='created'?'addedAt':'updatedAt']||''))||a.title.localeCompare(b.title)));
   const deleteCount=categoryNotesToDelete(noteCategoryFilter).length;
-  $('noteHeading').innerHTML='<div><h2>'+esc(current.title)+'</h2><div class="meta">'+visible.length+' notes</div></div><div class="row np-category-actions">'+(noteCategoryFilter!=='all'&&deleteCount?'<button type="button" class="danger ghost" data-category="'+esc(noteCategoryFilter)+'" onclick="trashCategoryNotes(this.dataset.category)" title="Move all notes in this category to the recycle bin">Delete all notes ('+deleteCount.toLocaleString()+')</button>':'')+'<button class="ghost" onclick="go(\'trash\')">Recycle bin</button></div>';
+  $('noteHeading').innerHTML='<div><h2>'+esc(current.title)+'</h2><div class="meta">'+visible.length+' notes</div></div><div class="row np-category-actions">'+(noteCategoryFilter!=='all'&&deleteCount?'<button type="button" class="danger ghost" data-category="'+esc(noteCategoryFilter)+'" onclick="trashCategoryNotes(this.dataset.category)" title="Permanently delete all notes in this category to the recycle bin">Delete all notes ('+deleteCount.toLocaleString()+')</button>':'')+'<button class="ghost" onclick="go(\'trash\')">Recycle bin</button></div>';
   root.innerHTML=visible.length?'<div class="np-file-list">'+noteFileExplorerEntries(visible,everyNote).map(entry=>entry.type==='batch'?renderNoteGroup(entry):renderNoteFileRow(entry.note)).join('')+'</div>':'<div class="empty"><h3>No matching notes</h3><button class="primary" onclick="editNote()">Create a note</button></div>';
 }
 function deleteNoteCard(id){
@@ -1528,11 +1434,6 @@ async function toggleEditorNoteFlag(key){
 }
 
 async function toggleNoteFlag(id,key){const t=db.items[id];if(t?.type!=='note'||!['pinned','archived'].includes(key))return;if(await recordUpdate({...t,[key]:!t[key]},true))renderNoteList()}
-function noteHistory(previous){
-  if(!previous)return [];
-  const list=[{title:previous.title,text:previous.text,at:previous.updatedAt},...(Array.isArray(previous.revisions)?previous.revisions:[])].filter(x=>typeof x?.text==='string'&&typeof x.title==='string');
-  let used=0;return list.filter(x=>{used+=x.text.length+x.title.length;return used<=60000}).slice(0,5);
-}
 // Bulk note import. All parts are ordinary notes with stable batch metadata.
 const NOTE_PART_LIMIT=100000;
 let bulkNoteSession=null;
@@ -1567,7 +1468,7 @@ async function saveNoteBatch(text,name,categoryId,filename){
   const batchId='note-batch-'+uid(),stamp=now(),width=Math.max(2,String(parts.length).length),file=cleanBulkFilename(filename||(/\.[a-z0-9]{1,12}$/i.test(name)?name:name+'.txt'));
   const rows=parts.map((part,i)=>{
     const index=i+1,id='note-'+batchId+'-'+String(index).padStart(width,'0');
-    return {id,type:'note',title:name+' — Part '+String(index).padStart(width,'0')+' of '+String(parts.length).padStart(width,'0'),text:part,categoryId,color:'slate',addedAt:stamp,updatedAt:stamp,revisions:[],noteBatch:{id:batchId,index,total:parts.length,name,filename:file,originalLength:text.length}};
+    return {id,type:'note',title:name+' — Part '+String(index).padStart(width,'0')+' of '+String(parts.length).padStart(width,'0'),text:part,categoryId,color:'slate',addedAt:stamp,updatedAt:stamp,noteBatch:{id:batchId,index,total:parts.length,name,filename:file,originalLength:text.length}};
   });
   if(rows.some(t=>db.items[t.id]||db.deleted[t.id]||!validRecord(t,t.id)))return {ok:false,error:'Unable to create a unique batch. Please try again.'};
   const saved=await mutateLibrary(draft=>{
@@ -1592,7 +1493,7 @@ function collectNoteBatch(anchorId,combine=true,members=null){
   }
   const missing=[];
   for(let i=1;i<=info.total;i++)if(!found.has(i))missing.push(i);
-  if(missing.length)return {ok:false,state:'missing',info,available:found.size,missing,error:'Some parts are missing. Check sync or restore missing notes from the recycle bin before combining.'};
+  if(missing.length)return {ok:false,state:'missing',info,available:found.size,missing,error:'Some parts are missing. Check that all parts still exist in Firebase before combining.'};
   const rows=[...found.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]),result={ok:true,state:'complete',info,rows,available:rows.length,characters:rows.reduce((sum,t)=>sum+t.text.length,0)};
   if(combine)result.text=rows.map(t=>t.text).join('');
   return result;
@@ -1648,7 +1549,7 @@ async function openBulkNoteImport(){
   noteSession=null;clearTimeout(autosaveTimer);activeId=null;
   const category=validNoteCategory(noteCategoryFilter)?noteCategoryFilter:'';
   bulkNoteSession={raw:null,display:'',filename:'',serial:0,reading:false,saving:false};
-  modal('Bulk import','<form id="bulkNoteForm" class="np-note-form np-bulk-form"><div class="formgrid"><div class="field"><label for="bulkNoteTitle">Note title</label><input id="bulkNoteTitle" maxlength="160" required placeholder="e.g. My website code"></div><div class="field"><label for="bulkNoteCategory">Category</label><select id="bulkNoteCategory"><option value="">Uncategorized</option>'+allNoteCategories().map(c=>'<option value="'+esc(c.id)+'">'+esc(noteCategoryPath(c.id))+'</option>').join('')+'</select></div></div><div class="field"><label for="bulkNoteFile">Upload a text or code file (optional)</label><input id="bulkNoteFile" type="file" accept=".html,.htm,.js,.mjs,.cjs,.css,.json,.txt,.md,.xml,.csv,.ts,.tsx,.jsx,.py,.java,.c,.cpp,.h,.sql,.yaml,.yml,text/*,application/json,application/javascript"><div id="bulkFileStatus" class="meta" role="status"></div></div><div class="field"><label for="bulkNoteText">Or paste the entire code here</label><textarea id="bulkNoteText" class="note-editor" rows="14" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" placeholder="Paste all your code at once. It will be split automatically."></textarea><div id="bulkNoteCount" class="meta" role="status"></div></div><p class="notice">Each part is a normal note in the selected category. Notes sync to your public database. Only import non-confidential text; keep a copy of the source file.</p><div id="bulkNoteError" class="error" role="alert"></div><div class="row np-editor-actions"><button class="primary" id="bulkNoteSave" type="submit" disabled>Split &amp; save all</button><button class="ghost" type="button" onclick="closeModal()">Cancel</button></div></form>');
+  modal('Bulk import','<form id="bulkNoteForm" class="np-note-form np-bulk-form"><div class="formgrid"><div class="field"><label for="bulkNoteTitle">Note title</label><input id="bulkNoteTitle" maxlength="160" required placeholder="e.g. My website code"></div><div class="field"><label for="bulkNoteCategory">Category</label><select id="bulkNoteCategory"><option value="">Uncategorized</option>'+allNoteCategories().map(c=>'<option value="'+esc(c.id)+'">'+esc(noteCategoryPath(c.id))+'</option>').join('')+'</select></div></div><div class="field"><label for="bulkNoteFile">Upload a text or code file (optional)</label><input id="bulkNoteFile" type="file" accept=".html,.htm,.js,.mjs,.cjs,.css,.json,.txt,.md,.xml,.csv,.ts,.tsx,.jsx,.py,.java,.c,.cpp,.h,.sql,.yaml,.yml,text/*,application/json,application/javascript"><div id="bulkFileStatus" class="meta" role="status"></div></div><div class="field"><label for="bulkNoteText">Or paste the entire code here</label><textarea id="bulkNoteText" class="note-editor" rows="14" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" placeholder="Paste all your code at once. It will be split automatically."></textarea><div id="bulkNoteCount" class="meta" role="status"></div></div><p class="notice">Each part is a normal note in the selected category. Notes save directly to Firebase. Only import non-confidential text; keep a copy of the source file.</p><div id="bulkNoteError" class="error" role="alert"></div><div class="row np-editor-actions"><button class="primary" id="bulkNoteSave" type="submit" disabled>Split &amp; save all</button><button class="ghost" type="button" onclick="closeModal()">Cancel</button></div></form>');
   $('modal').classList.add('up-full-note');$('bulkNoteCategory').value=category;
   const editor=$('bulkNoteText');
   $('bulkNoteTitle').addEventListener('input',updateBulkPreview);
@@ -1692,7 +1593,7 @@ async function copyNoteBatch(anchorId){
 }
 function downloadNoteBatch(anchorId){
   const result=collectNoteBatch(anchorId,false);if(!result.ok){notify(result.error);refreshNoteBatch(anchorId);return}
-  if(temporaryDevice)return notify('File downloads are disabled in temporary mode');
+  if(!confirm('Download a file to this device? It will remain until you delete it.'))return;
   const url=URL.createObjectURL(new Blob(noteBatchBlobParts(result.rows),{type:'application/octet-stream'})),a=document.createElement('a');a.href=url;a.download=cleanBulkFilename(result.info.filename);a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   const el=$('noteBatchStatus');if(el)el.textContent='Download started · '+result.characters.toLocaleString()+' characters.';
 }
@@ -1705,7 +1606,7 @@ async function editNote(id){
   const existing=id?db.items[id]:null;if(id&&(existing?.type!=='note'||existing.trashedAt))return notify('Note is not available');
   activeId=null;const noteId=id||'note-'+uid(),category=existing?noteCategoryId(existing):validNoteCategory(noteCategoryFilter)?noteCategoryFilter:'';
   noteSession={id:noteId,base:existing?.updatedAt||'',original:existing?{...existing}:null,dirty:false,historyCaptured:false,editVersion:0,saving:null};
-  modal(existing?'Edit note':'New note','<form id="noteForm" class="np-note-form np-plain-note"><div class="formgrid"><div class="field"><label for="noteTitle">Title</label><input id="noteTitle" maxlength="200" value="'+esc(existing?.title||'')+'" placeholder="Untitled note"></div><div class="field"><label for="noteCategory">Category</label><select id="noteCategory"><option value="">Uncategorized</option>'+allNoteCategories().map(c=>'<option value="'+esc(c.id)+'" '+(c.id===category?'selected':'')+'>'+esc(noteCategoryPath(c.id))+'</option>').join('')+'</select></div></div><div class="field"><label for="noteText">Note</label><textarea id="noteText" class="note-editor" maxlength="100000" rows="20" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" placeholder="Write notes or paste code here…"></textarea><div class="split np-plain-status"><div id="noteAutoStatus" class="meta" role="status">Changes save automatically.</div><div id="noteCount" class="meta"></div></div></div><div class="row np-editor-actions"><button class="primary" type="submit">Save & close</button><button type="button" class="ghost" onclick="closeModal()">Close</button>'+(existing?'<button type="button" class="ghost" onclick="showNoteRevisions()">Versions</button>'+(noteBatchInfo(existing)?'<button type="button" class="ghost" data-id="'+esc(noteId)+'" onclick="openNoteBatch(this.dataset.id)">All parts</button>':'')+'<button type="button" class="danger ghost" data-id="'+esc(noteId)+'" onclick="deleteNote(this.dataset.id)">Delete</button>':'')+'</div>'+(existing?'<details class="np-note-organization"><summary class="meta">Other note actions</summary><div class="row"><button type="button" class="ghost" onclick="toggleEditorNoteFlag(\'pinned\')">'+(existing.pinned?'Unpin':'Pin')+'</button><button type="button" class="ghost" onclick="toggleEditorNoteFlag(\'archived\')">'+(existing.archived?'Unarchive':'Archive')+'</button></div></details>':'')+'</form>');
+  modal(existing?'Edit note':'New note','<form id="noteForm" class="np-note-form np-plain-note"><div class="formgrid"><div class="field"><label for="noteTitle">Title</label><input id="noteTitle" maxlength="200" value="'+esc(existing?.title||'')+'" placeholder="Untitled note"></div><div class="field"><label for="noteCategory">Category</label><select id="noteCategory"><option value="">Uncategorized</option>'+allNoteCategories().map(c=>'<option value="'+esc(c.id)+'" '+(c.id===category?'selected':'')+'>'+esc(noteCategoryPath(c.id))+'</option>').join('')+'</select></div></div><div class="field"><label for="noteText">Note</label><textarea id="noteText" class="note-editor" maxlength="100000" rows="20" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" placeholder="Write notes or paste code here…"></textarea><div class="split np-plain-status"><div id="noteAutoStatus" class="meta" role="status">Changes save automatically.</div><div id="noteCount" class="meta"></div></div></div><div class="row np-editor-actions"><button class="primary" type="submit">Save & close</button><button type="button" class="ghost" onclick="closeModal()">Close</button>'+(existing?(noteBatchInfo(existing)?'<button type="button" class="ghost" data-id="'+esc(noteId)+'" onclick="openNoteBatch(this.dataset.id)">All parts</button>':'')+'<button type="button" class="danger ghost" data-id="'+esc(noteId)+'" onclick="deleteNote(this.dataset.id)">Delete</button>':'')+'</div>'+(existing?'<details class="np-note-organization"><summary class="meta">Other note actions</summary><div class="row"><button type="button" class="ghost" onclick="toggleEditorNoteFlag(\'pinned\')">'+(existing.pinned?'Unpin':'Pin')+'</button><button type="button" class="ghost" onclick="toggleEditorNoteFlag(\'archived\')">'+(existing.archived?'Unarchive':'Archive')+'</button></div></details>':'')+'</form>');
   $('modal').classList.add('up-full-note');
   $('noteCategory').value=category;
   const editor=$('noteText');editor.value=existing?.text||'';
@@ -1747,21 +1648,15 @@ async function saveNoteDraft(s,interactive){
     if(!interactive||!confirm('This note changed on another device. Save your draft as a separate note?'))return false;
     s.id='note-'+uid();s.base='';old=null;s.historyCaptured=false;
   }
-  const revisions=!s.historyCaptured?noteHistory(old):old?.revisions||[];
-  $('noteAutoStatus').textContent=temporaryDevice?'Saving in session memory…':'Saving to IndexedDB…';
-  if(!await recordUpdate({...old,id:s.id,type:'note',title,text,categoryId,color:old?.color??color,addedAt:old?.addedAt||now(),revisions},true)){
+  // No stored previous versions.
+  $('noteAutoStatus').textContent='Saving to Firebase…';
+  if(!await recordUpdate({...old,id:s.id,type:'note',title,text,categoryId,color:old?.color??color,addedAt:old?.addedAt||now()},true)){
     if(noteSession===s&&$('noteAutoStatus'))$('noteAutoStatus').textContent='Not saved. Your draft is still here. Try Save & close again.';return false
   }
   s.base=db.items[s.id].updatedAt;s.rawText=text;s.displayText=display;s.dirty=s.editVersion!==version;s.historyCaptured=true;
-  if(noteSession===s&&$('noteAutoStatus'))$('noteAutoStatus').textContent=s.dirty?'Unsaved changes…':temporaryDevice?'Saved in session memory · syncing online':'Saved on this device · syncing online';
+  if(noteSession===s&&$('noteAutoStatus'))$('noteAutoStatus').textContent=s.dirty?'Unsaved changes…':'Saved online';
   renderNoteList();return true;
 }
-async function showNoteRevisions(){
-  if(!await flushNote(true))return;const s=noteSession,t=db.items[s?.id];if(!s||!t)return notify('Save some text first');
-  const items=Array.isArray(t.revisions)?t.revisions:[];if(!items.length)return notify('No previous version yet. Versions are captured when an editing session begins.');
-  $('noteVersionsPanel')?.remove();const selector=document.createElement('div');selector.id='noteVersionsPanel';selector.className='panel';selector.innerHTML='<h3>Earlier versions</h3>'+items.map((r,i)=>'<div class="historyline"><div class="grow"><strong>'+esc(r.title)+'</strong><div class="meta">'+esc(dateText(r.at))+' · '+r.text.length+' characters</div></div><button type="button" data-index="'+i+'" onclick="restoreNoteRevision(+this.dataset.index)">Restore</button></div>').join('');$('noteForm').prepend(selector);
-}
-function restoreNoteRevision(i){const r=db.items[noteSession?.id]?.revisions?.[i];if(!r||!confirm('Restore this version into the current editor?'))return;$('noteTitle').value=r.title;$('noteText').value=r.text;noteSession.rawText=r.text;noteSession.displayText=$('noteText').value;noteSession.historyCaptured=false;$('noteText').dispatchEvent(new Event('input'))}
 async function closeModal(){
   if(bulkNoteSession?.saving)return false;
   if(bulkNoteSession&&$('bulkNoteText')&&(bulkNoteSession.reading||bulkText().length)&&!confirm('Discard this unsaved bulk import?'))return;
@@ -1769,95 +1664,89 @@ async function closeModal(){
   if(noteSession&&$('noteText')&&!await flushNote(true))return false;
   noteSession=null;clearTimeout(autosaveTimer);$('modal').classList.remove('up-full-note');old_closeModal();return true;
 }
-function cloudStatus(){return localSaving?(temporaryDevice?'Saving in memory…':'Saving locally…'):localSaveError?'Local save failed':navigator.onLine===false?(temporaryDevice?'Offline · memory only':'Offline · saved locally'):syncError?'Sync error · retrying':syncVerified?'Synced online':'Syncing…'}
-function updateWorkspaceSync(){const note=$('catalogueSyncNote');if(note)note.hidden=syncVerified;let el=$('workspaceSync');if(!el)return;el.textContent=(temporaryDevice?'Temporary · ':'')+cloudStatus();el.title=localSaveError||syncError||(temporaryDevice?'Session memory and Firebase synchronization':'IndexedDB local storage and Firebase synchronization');el.dataset.state=syncVerified&&!localSaving&&!localSaveError?'ok':'pending'}
-let backupBusy=false;
-async function automaticBackup(force=false){
-  if(temporaryDevice||!storageReady||backupBusy||!prefs.backup&&!force)return;
-  if(!force&&!Object.values(db.items).some(t=>['tv','movie','note','note-category','collection'].includes(t.type)))return;
-  backupBusy=true;
-  try{const items=Object.fromEntries(Object.entries(db.items).filter(([id])=>id!==TMDB_SHARED_ID)),deleted=Object.fromEntries(Object.entries(db.deleted).filter(([id])=>id!==TMDB_SHARED_ID));
-    const written=await localDB.backup({at:now(),data:{version:1,items,deleted}},force);
-    if(force&&written)notify('Backup snapshot saved in IndexedDB')
-  }catch(e){if(force)notify('Unable to save the local snapshot. Export JSON instead.')}finally{backupBusy=false}
-}
-async function downloadAutomaticBackup(){
-  if(temporaryDevice)return notify('Local snapshots are disabled in temporary mode');
-  try{const b=await localDB.getBackup();if(!b)return notify('No backup snapshot yet');
-    const url=URL.createObjectURL(new Blob([JSON.stringify(b.data,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='watch-history-snapshot-'+b.at.slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
-  }catch{notify('Backup snapshot unavailable')}
-}
-function storageSize(bytes){if(!Number.isFinite(bytes))return 'Unavailable';return bytes>=1073741824?(bytes/1073741824).toFixed(2)+' GB':(bytes/1048576).toFixed(2)+' MB'}
-function localStorageSummary(){const notes=Object.values(db.items).filter(t=>t.type==='note');return notes.length.toLocaleString()+' notes · '+notes.reduce((sum,t)=>sum+(typeof t.text==='string'?t.text.length:0),0).toLocaleString()+' saved note characters (including recycle bin)'}
-async function updateStorageEstimate(){
-  if(temporaryDevice)return;
-  const el=$('storageEstimate');if(!el)return;try{
-    const estimate=await navigator.storage?.estimate?.(),persistent=await navigator.storage?.persisted?.();
-    if($('storageEstimate')!==el)return;
-    el.textContent=estimate?'Browser origin storage: '+storageSize(estimate.usage)+' used of an estimated '+storageSize(estimate.quota)+' total quota. '+(persistent?'Persistent storage granted.':'Persistent storage not granted.'):'Browser storage estimate unavailable.';
-  }catch{el.textContent='Browser storage estimate unavailable.'}
-}
-async function requestPersistentStorage(){if(temporaryDevice)return notify('Persistent storage is disabled in temporary mode');try{const ok=await navigator.storage?.persist?.();notify(ok?'Persistent browser storage granted':'Browser did not grant persistent storage. Keep exported backups.');updateStorageEstimate()}catch{notify('Persistent storage is unavailable in this browser')}}
-
+function cloudStatus(){return localSaving?'Saving to Firebase…':localSaveError?'Cloud save failed':navigator.onLine===false?'Offline · cannot save':syncError?'Cloud connection error':!hasServerSnapshot?'Connecting to Firebase…':syncVerified?'Saved online':'Connecting to Firebase…'}
+function updateWorkspaceSync(){const note=$('catalogueSyncNote');if(note)note.hidden=syncVerified;let el=$('workspaceSync');if(!el)return;el.textContent=cloudStatus();el.title=localSaveError||syncError||'Firebase cloud-only storage';el.dataset.state=syncVerified&&!localSaving&&!localSaveError?'ok':'pending'}
 function fullscreenWorkspace(){if(document.fullscreenElement){document.exitFullscreen?.().catch(()=>{});return}if(document.documentElement.requestFullscreen)document.documentElement.requestFullscreen().catch(()=>notify('Full screen unavailable in this browser'));else notify('Use the browser full-screen option')}
 function moveNav(v,dir){const order=[...navs.map(x=>x[0])].sort((a,b)=>(prefs.order.indexOf(a)<0?999:prefs.order.indexOf(a))-(prefs.order.indexOf(b)<0?999:prefs.order.indexOf(b))),i=order.indexOf(v),j=i+dir;if(i<0||j<0||j>=order.length)return;[order[i],order[j]]=[order[j],order[i]];setWorkspacePref('order',order)}
 function toggleNav(v,on){const s=new Set(prefs.hiddenNav);if(on)s.delete(v);else s.add(v);setWorkspacePref('hiddenNav',[...s])}
-function renderSettings(){
-  old_renderSettings();const e=document.createElement('section');e.innerHTML='<div class="panel"><h3>Local storage · IndexedDB</h3><p>'+esc(localStorageSummary())+'</p><p class="muted" id="storageEstimate">Checking browser storage…</p><p class="notice">No fixed 5 MB localStorage limit for library records. Browser quota and free disk space still apply. The limit per note remains 100,000 characters. The Firebase database is still public.</p><button onclick="requestPersistentStorage()">Request persistent storage</button></div><div class="panel"><h3>Library sections</h3><div class="up-checks">'+[['summary','Library overview'],['continue','Continue watching'],['pinned','Pinned titles section']].map(([k,l])=>'<label><input type="checkbox" '+(prefs[k]?'checked':'')+' onchange="setWorkspacePref(\''+k+'\',this.checked)">'+l+'</label>').join('')+'</div></div><div class="panel"><h3>Customize navigation</h3>'+[...navs].sort((a,b)=>(prefs.order.indexOf(a[0])<0?999:prefs.order.indexOf(a[0]))-(prefs.order.indexOf(b[0])<0?999:prefs.order.indexOf(b[0]))).map(([v,l])=>'<div class="historyline"><label class="grow up-checkline"><input type="checkbox" '+(!prefs.hiddenNav.includes(v)?'checked':'')+' '+(v==='settings'?'disabled':'')+' onchange="toggleNav(\''+v+'\',this.checked)">'+esc(l)+'</label><button onclick="moveNav(\''+v+'\',-1)">Up</button><button onclick="moveNav(\''+v+'\',1)">Down</button></div>').join('')+'</div><div class="panel"><h3>Automatic local backups</h3><p class="muted">One snapshot per day while the website is open, stored in IndexedDB on this device. Download a copy for protection against device loss.</p><label class="up-checkline"><input type="checkbox" '+(prefs.backup?'checked':'')+' onchange="setWorkspacePref(\'backup\',this.checked)">Enable daily snapshot</label><div class="row"><button onclick="automaticBackup(true)">Create snapshot now</button><button onclick="downloadAutomaticBackup()">Download snapshot</button></div></div><div class="panel"><h3>Keyboard shortcuts</h3><p>Alt + L Library · Alt + S Search · Alt + N or Alt + M Notepad · Alt + C Calendar · Alt + G Global search · Alt + F Full screen</p><p class="notice">Appearance, layout and navigation preferences are local to this browser.</p></div><div class="panel"><h3>Privacy</h3><p class="muted">The shared Firebase database is public. A cosmetic website lock would not protect its contents; real privacy requires authentication and private database rules.</p></div>';$('main').prepend(designSettings());$('main').appendChild(e);updateStorageEstimate();
-  const device=document.createElement('section');device.className='panel';
-  device.innerHTML=temporaryDevice
-    ? '<h2>Temporary device mode</h2><p class="muted">Library records and preferences are kept in session memory only. Online changes sync to Firebase. Existing personal-mode data is not erased. This mode does not make the public database private.</p><div class="row" style="margin-top:12px"><button class="primary" onclick="exitDeviceSession(\'choose\')">End temporary session</button><button onclick="exitDeviceSession(\'personal\')">Switch to personal device</button></div>'
-    : '<h2>Personal device mode</h2><p class="muted">Your local library and backups are saved on this browser.</p><div class="row" style="margin-top:12px"><button onclick="exitDeviceSession(\'temporary\')">Open temporary mode</button><button class="danger" onclick="clearWatchHistoryDevice()">Clear data from this device</button></div><p class="notice">Cleanup removes only Watch History local storage, local snapshots, preferences and its offline caches. It does not delete records from Firebase or other devices. Export any local backup you need first.</p>';
-  $('main').prepend(device);
-  if(temporaryDevice){
-    for(const panel of Array.from($('main').querySelectorAll('.panel'))){
-      const heading=panel.querySelector('h3')?.textContent;
-      if(['Backup and restore','Install on your phone','Local storage · IndexedDB','Automatic local backups'].includes(heading))panel.remove();
-    }
-  }
+function updateLegacyStatus(){const el=$('legacyCleanupStatus');if(el)el.textContent=legacyStatus}
+async function retireOldCaches(){
+ if('serviceWorker'in navigator){
+  const scope=new URL('./',location.href).href,regs=await navigator.serviceWorker.getRegistrations();
+  for(const reg of regs.filter(r=>r.scope===scope)){try{await reg.update()}catch{}await reg.unregister()}
+ }
+ if('caches'in window){const keys=await caches.keys();await Promise.all(keys.filter(k=>k.startsWith('watch-history-shell-')||k.startsWith('watch-history-posters-')).map(k=>caches.delete(k)))}
 }
-async function readyToLeaveDevice(){
- if(bulkNoteSession?.saving||bulkNoteSession&&bulkText().length){notify('Finish or discard the bulk import before leaving.');return false}
- if(!await flushNote(true))return false;
- if(localSaving||localSaveError){notify('Finish saving your changes before leaving.');return false}
- if(!syncVerified&&navigator.onLine!==false){await syncNow()}
- return true;
+async function readOldRows(){
+ const rows=[];
+ const raw=window.localStorage.getItem('watch-history-v1');
+ if(raw){const old=JSON.parse(raw);for(const [id,item] of Object.entries(old.items||{}))rows.push({id,item,deletedAt:null});for(const [id,deletedAt] of Object.entries(old.deleted||{}))rows.push({id,item:null,deletedAt})}
+ if(!window.indexedDB)return rows;
+ if(indexedDB.databases&&!(await indexedDB.databases()).some(x=>x.name==='watch-history-indexed-v1'))return rows;
+ const legacy=await new Promise((resolve,reject)=>{
+  const req=indexedDB.open('watch-history-indexed-v1');let absent=false;
+  req.onupgradeneeded=()=>{absent=true;req.transaction.abort()};
+  req.onerror=()=>absent?resolve([]):reject(req.error||Error('Cannot inspect old database'));
+  req.onblocked=()=>reject(Error('Close older Watch History tabs first.'));
+  req.onsuccess=()=>{const d=req.result;if(!d.objectStoreNames.contains('records')){d.close();resolve([]);return}const tx=d.transaction('records','readonly'),r=tx.objectStore('records').getAll();tx.oncomplete=()=>{d.close();resolve(r.result||[])};tx.onabort=()=>{d.close();reject(tx.error||Error('Cannot read old records'))}};
+ });return rows.concat(legacy);
+}
+async function eraseOldLocalCopies(){
+ if(window.indexedDB)await new Promise((resolve,reject)=>{
+  const req=indexedDB.deleteDatabase('watch-history-indexed-v1');
+  req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error||Error('Could not remove old database'));
+  req.onblocked=()=>{legacyStatus='Close older Watch History tabs to complete local cleanup.';updateLegacyStatus()};
+ });
+ for(const key of Object.keys(window.localStorage))if(key.startsWith('watch-history-'))window.localStorage.removeItem(key);
+ await retireOldCaches();legacyStatus='Old Watch History browser copies cleared.';updateLegacyStatus();
+}
+async function checkLegacyCopies(){
+ if(!hasServerSnapshot)return;
+ const rows=await readOldRows();
+ const uncertain=rows.filter(r=>!cloudRows.has(r.id)?!!r.item&&!r.item.trashedAt:WatchCloud.stamp(r)>WatchCloud.stamp(cloudRows.get(r.id))).length;
+ if(uncertain){legacyStatus=uncertain+' older browser record(s) may be unsynced or already deleted online. They have not been uploaded or erased. Review before clearing old copies.';updateLegacyStatus();return}
+ await eraseOldLocalCopies();
+}
+async function clearLegacyCopies(){
+ if(!hasServerSnapshot)return notify('Connect to Firebase before clearing old copies.');
+ if(!confirm('Erase old local Watch History records and backups? Any unsynced older records will be lost. Firebase records will not be changed.'))return;
+ try{await eraseOldLocalCopies();notify('Old local copies cleared')}catch(e){legacyStatus='Cleanup failed: '+String(e.message||e);updateLegacyStatus()}
+}
+async function cleanHistoricalCloudData(){
+ if(!hasServerSnapshot||localSaving)return notify('Connect to Firebase first.');
+ const trash=Object.values(db.items).filter(t=>t.trashedAt),versions=Object.values(db.items).filter(t=>!t.trashedAt&&t.type==='note'&&Object.prototype.hasOwnProperty.call(t,'revisions'));
+ if(!trash.length&&!versions.length&&!Object.keys(db.deleted).length)return notify('No old trash or note versions found.');
+ if(!confirm('Permanently erase '+trash.length+' old deleted item(s) and previous versions of '+versions.length+' note(s)? Current notes and active watch history will be kept.'))return;
+ const ids=[...trash.map(t=>t.id),...versions.map(t=>t.id)];
+ for(let i=0;i<ids.length;i+=20){
+  const batch=ids.slice(i,i+20),result=await mutateLibrary(draft=>{
+   for(const id of batch){const t=draft.items[id];if(t?.trashedAt){delete draft.items[id];delete draft.deleted[id]}else if(t?.type==='note'&&Object.prototype.hasOwnProperty.call(t,'revisions')){const copy={...t,updatedAt:localRecordStamp(t)};delete copy.revisions;draft.items[id]=copy}}
+  });if(!result.ok)return notify('Cleanup stopped: '+result.error);
+ }
+ const markers=Object.keys(db.deleted);
+ for(let i=0;i<markers.length;i+=100){
+  const result=await mutateLibrary(draft=>{for(const id of markers.slice(i,i+100))delete draft.deleted[id]});
+  if(!result.ok){legacyStatus='Old contents and versions erased. '+Object.keys(db.deleted).length+' empty markers require owner-only Firebase deletion rules.';updateLegacyStatus();return}
+ }
+ legacyStatus='Historical cloud cleanup complete.';updateLegacyStatus();notify(legacyStatus);
+}
+function renderSettings(){
+ const account=cloud?.auth?.currentUser;
+ $('main').innerHTML=renderPageHeader('Preferences','Settings','')+'<div id="settingsSync">'+syncPanel()+'</div>'+
+ '<section class="panel"><h2>Cloud-only storage</h2><p class="muted">Notes, library and watch history save directly to Firebase. No persistent local library or backups. Closing or reloading discards working memory. Internet is required to save or load.</p><p id="legacyCleanupStatus" class="meta" role="status">'+esc(legacyStatus)+'</p><div class="row" style="margin-top:12px"><button onclick="clearLegacyCopies()">Clear old browser copies</button><button class="danger" onclick="cleanHistoricalCloudData()">Remove old trash and versions</button></div></section>'+
+ '<section class="panel"><h3>Account and privacy</h3><p class="muted">Google sign-in alone does not protect the public database. Publish owner-only rules in Firebase to make it private and permit actual document deletion.</p>'+(account?'<p>Signed in for this page only: '+esc(account.email||'Google account')+'</p><p class="meta">Firebase UID: '+esc(account.uid)+'</p><button onclick="secureSignOut()">Sign out</button>':'<button onclick="secureSignIn()">Sign in with Google</button>')+'</section>'+
+ '<section class="panel"><h3>Movie catalogue</h3><p class="muted">The shared TMDB credential is saved in Firebase.</p><div class="field"><label for="tmdbKey">TMDB credential</label><input id="tmdbKey" type="password" placeholder="Paste TMDB key or read access token" autocomplete="off"></div><button class="primary" onclick="saveSharedMovieCredential()">Save key for all devices</button><p class="notice" id="tmdbSharedStatus"></p></section>'+
+ '<section class="panel"><h3>Library sections</h3><div class="up-checks">'+[['summary','Library overview'],['continue','Continue watching'],['pinned','Pinned titles section']].map(([k,l])=>'<label><input type="checkbox" '+(prefs[k]?'checked':'')+' onchange="setWorkspacePref(\''+k+'\',this.checked)">'+l+'</label>').join('')+'</div></section>'+
+ '<section class="panel"><h3>Customize navigation</h3>'+[...navs].sort((a,b)=>(prefs.order.indexOf(a[0])<0?999:prefs.order.indexOf(a[0]))-(prefs.order.indexOf(b[0])<0?999:prefs.order.indexOf(b[0]))).map(([v,l])=>'<div class="historyline"><label class="grow up-checkline"><input type="checkbox" '+(!prefs.hiddenNav.includes(v)?'checked':'')+' '+(v==='settings'?'disabled':'')+' onchange="toggleNav(\''+v+'\',this.checked)">'+esc(l)+'</label><button onclick="moveNav(\''+v+'\',-1)">Up</button><button onclick="moveNav(\''+v+'\',1)">Down</button></div>').join('')+'</section>'+
+ '<section class="panel"><h3>Keyboard shortcuts</h3><p>Alt + L Library · Alt + S Search · Alt + N or Alt + M Notepad · Alt + C Calendar · Alt + G Global search · Alt + F Full screen</p><p class="notice">Appearance and navigation preferences last for this page only.</p></section>';
+ $('main').prepend(designSettings());updateMovieCredentialStatus();
 }
 function stopDeviceSession(){
- endingDeviceSession=true;storageReady=false;clearTimeout(syncTimer);clearTimeout(catalogueTimer);clearTimeout(autosaveTimer);
+ endingDeviceSession=true;storageReady=false;hasServerSnapshot=false;
+ clearTimeout(syncTimer);clearTimeout(catalogueTimer);clearTimeout(autosaveTimer);
  if(unsub){unsub();unsub=null}
- if(cloud&&temporaryDevice){try{cloud.fs.terminate(cloud.f).catch(()=>{})}catch{}}
- localDB?.close();noteSession=null;bulkNoteSession=null;
-}
-async function exitDeviceSession(mode){
- if(endingDeviceSession||!await readyToLeaveDevice())return;
- if(!syncVerified&&!confirm('Online synchronization is not confirmed. '+(temporaryDevice?'Unsynced changes may be lost when this session ends.':'Your existing personal-device data will remain saved locally.')+' Continue?'))return;
- if(mode==='personal'){
-  try{window.localStorage.setItem(DEVICE_KEY,'personal')}catch{notify('Cannot remember this device.');return}
- }
- stopDeviceSession();location.replace(deviceURL(mode));
-}
-async function clearWatchHistoryDevice(){
- if(temporaryDevice||endingDeviceSession||!await readyToLeaveDevice())return;
- if(!syncVerified)return notify('Wait until the header says Synced online before clearing this device.');
- if(!confirm('Remove Watch History data, preferences and local backup snapshots from this browser? Firebase and other devices will not be changed. Close other Watch History tabs first.'))return;
- stopDeviceSession();
- const main=$('main');main.textContent='Clearing Watch History data from this browser…';$('menuStrip').style.display='none';
- try{
-  await new Promise((resolve,reject)=>{
-   const req=indexedDB.deleteDatabase('watch-history-indexed-v1');
-   req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error||Error('Could not delete local database'));
-   req.onblocked=()=>{main.textContent='Close all other Watch History tabs and installed windows. Cleanup will continue when the database is released.'};
-  });
-  // GitHub Pages projects share an origin: do not clear unrelated apps.
-  for(const key of Object.keys(window.localStorage))if(key.startsWith('watch-history-'))window.localStorage.removeItem(key);
-  if('caches'in window){const keys=await caches.keys();await Promise.all(keys.filter(k=>k.startsWith('watch-history-shell-')||k.startsWith('watch-history-posters-')).map(k=>caches.delete(k)))}
-  if('serviceWorker'in navigator){
-   const scope=new URL('./',location.href).href,registrations=await navigator.serviceWorker.getRegistrations();
-   await Promise.all(registrations.filter(r=>r.scope===scope).map(r=>r.unregister()));
-  }
-  location.replace(deviceURL('choose'));
- }catch(e){main.textContent='Local cleanup did not fully complete: '+String(e.message||e)+'. Reload and retry. Your Firebase records were not deleted.'}
+ if(cloud){try{cloud.fs.terminate(cloud.f).catch(()=>{})}catch{}}
+ noteSession=null;bulkNoteSession=null;db={items:{},deleted:{}};cloudRows.clear();ephemeralPreferences.clear();
 }
 function repaintRemote(){
   if(endingDeviceSession)return;
@@ -1870,23 +1759,17 @@ function initUpgrade(){
   applyWorkspacePrefs();installNoteStyles();
   const style=document.createElement('style');style.textContent=UPGRADE_CSS+APPEARANCE_CSS+".extra-import-panel{margin:10px 0;padding:12px 15px;border-color:var(--line)}.extra-import-panel p{margin:4px 0 0;font-size:12px}.extra-import-panel .split{gap:10px;flex-wrap:wrap}"+".watching-shortcut.summary-selected{outline:1px solid var(--accent);outline-offset:-1px}"+".catalogue-result-actions{display:flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:wrap;flex:0 0 auto;max-width:48%}.catalogue-result-actions button{white-space:normal}.bulk-watched-button{border-color:var(--accent2);color:var(--accent);font-weight:650}.bulk-watched-button:hover{background:var(--accent-soft)}.bulk-progress-panel .bulk-watched-button{background:var(--accent);color:var(--accent-ink);border-color:transparent}@media(max-width:720px){.catalogue-result-actions{flex-direction:column;align-items:stretch;max-width:40%}.catalogue-result-actions button{max-width:140px}.catalogue-result .grow{min-width:0}}"+".media-switch{grid-template-columns:repeat(4,minmax(0,1fr))!important}@media(max-width:720px){.media-switch{grid-template-columns:repeat(2,minmax(0,1fr))!important}}"+"\n.library-catalogue-form{display:flex;align-items:center;gap:8px;flex:1 1 560px;min-width:0}\n.library-catalogue-form input{flex:1;min-width:100px}\n.library-catalogue-form select{width:auto;max-width:34%}\n.library-catalogue-results{margin-top:16px}\n.catalogue-online-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}\n.catalogue-online-groups>.panel{margin:10px 0}\n.catalogue-online-groups>.panel:only-child{grid-column:1/-1}\n.catalogue-status{display:inline-block;font-size:12px;font-weight:650;margin-top:4px;padding:3px 8px;border-radius:6px;color:var(--muted);background:var(--panel2)}\n.catalogue-status.status-done,.catalogue-status.status-progress{color:var(--accent);background:var(--accent-soft)}\n.catalogue-status.status-saved{color:var(--text);border:1px solid var(--line)}\n.catalogue-result button{font-size:12px;padding:7px 10px}\n.catalogue-match-panel h3{margin-bottom:8px}\n.catalogue-end{margin:12px 0}\n@media(max-width:900px){.catalogue-online-groups{grid-template-columns:1fr}}\n@media(max-width:520px){.library-catalogue-form{flex-wrap:wrap;gap:6px}.library-catalogue-form input{flex:1 1 100%}.library-catalogue-form select{max-width:none;flex:1}.catalogue-result button{font-size:11px;white-space:normal;max-width:105px}.catalogue-result .poster{width:42px}}\n"+".suggested-watchlist-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin:15px 0}.suggested-watchlist-grid{display:grid;gap:6px;margin-top:8px}.suggested-pick{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:8px;padding:9px;background:var(--bg);cursor:pointer}.suggested-pick input{width:18px;height:18px;flex:none;margin-top:3px;accent-color:var(--accent)}.suggested-pick small{display:block;line-height:1.4}.suggested-pick:has(input:disabled){opacity:.65}@media(max-width:720px){.suggested-watchlist-columns{grid-template-columns:1fr}}"+"\n.media-board{display:grid;gap:16px;align-items:start;margin-top:16px;min-width:0}\n.media-board.two-media{grid-template-columns:repeat(2,minmax(0,1fr))}\n.media-board.one-media{grid-template-columns:minmax(0,1fr)}\n.media-board .media-section{min-width:0;margin:0;padding:13px;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel)}\n.media-board .media-section+.media-section{border-top:1px solid var(--line);padding:13px}\n.media-board .media-section-heading{align-items:center;padding-bottom:10px;border-bottom:1px solid var(--line)}\n.media-board .media-section-heading h2{font-size:21px;margin-bottom:3px}\n.media-board .media-add{font-size:12px;padding:7px 10px;white-space:nowrap}\n.media-board .media-featured h3{font-size:13px;color:var(--accent);margin-top:12px}\n.media-board .media-featured .up-title-grid{margin-top:8px}\n.media-board.two-media .up-title-grid.compact{grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr))}\n.media-board.two-media .up-title-grid.detail{grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr))}\n.media-board .media-empty{margin-bottom:0}\n@media(max-width:900px){.media-board.two-media{grid-template-columns:minmax(0,1fr)}}\n@media(max-width:720px){.media-board .media-section,.media-board .media-section+.media-section{padding:10px}.media-board .media-section-heading h2{font-size:18px}}\n"+"\n.media-switch{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0 8px}\n.media-tab{display:flex;align-items:center;justify-content:space-between;gap:6px;text-align:left;background:var(--panel);min-height:44px;padding:9px 13px}\n.media-tab strong{font-size:16px;font-variant-numeric:tabular-nums}\n.media-tab.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}\n.media-section{margin-top:20px}.media-section+.media-section{border-top:1px solid var(--line);padding-top:16px}\n.media-section-heading{display:flex;align-items:baseline;justify-content:space-between;gap:10px}.media-section-heading h2{font-size:20px;letter-spacing:-.3px}\n.media-empty{padding:16px;margin-top:9px}.media-empty button{margin-top:8px}\n@media(max-width:720px){.media-switch{gap:5px}.media-tab{font-size:12px;padding:8px;min-height:42px}.media-tab strong{font-size:14px}.media-section-heading h2{font-size:18px}}\n";document.head.appendChild(style);
   const sync=document.createElement('span');sync.id='workspaceSync';sync.className='up-sync';sync.setAttribute('role','status');$('headerAction').before(sync);
-  if(temporaryDevice){
-    const exit=document.createElement('button');exit.type='button';exit.textContent='Exit temporary';exit.className='ghost';exit.style.cssText='font-size:12px;padding:6px 9px;white-space:nowrap';exit.onclick=()=>exitDeviceSession('choose');$('headerAction').before(exit);
-  }
   document.addEventListener('keydown',workspaceShortcut);
   $('modal').addEventListener('cancel',e=>{if(noteSession||bulkNoteSession){e.preventDefault();closeModal()}});
   window.addEventListener('pagehide',()=>{
-    if(!temporaryDevice){if(noteSession&&!endingDeviceSession)flushNote(false);return}
-    stopDeviceSession();db={items:{},deleted:{}};ephemeralPreferences.clear();
-    $('main').textContent='Temporary session ended.';$('modalBody').replaceChildren();$('modalTitle').textContent='';
-    $('modal').close();$('menuStrip').style.display='none';$('navigationDrawer').close();
+    stopDeviceSession();$('main').textContent='';$('modalBody').replaceChildren();$('modalTitle').textContent='';$('modal').close();$('menuStrip').style.display='none';$('navigationDrawer').close();$('toast').textContent='';
   });
-  window.addEventListener('pageshow',e=>{if(temporaryDevice&&e.persisted)location.replace(deviceURL('choose'))});
-  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&noteSession?.dirty)flushNote(false)});
-  window.addEventListener('beforeunload',e=>{if(!endingDeviceSession&&(localSaving||noteSession?.dirty||noteSession?.saving||bulkNoteSession?.saving||bulkNoteSession&&bulkText().length||temporaryDevice&&storageReady&&!syncVerified&&Object.keys(db.items).length)){e.preventDefault();e.returnValue=''}});
-  document.addEventListener('click',e=>{if(!localSaving||!e.target.closest?.('button'))return;e.preventDefault();e.stopImmediatePropagation();notify('Saving locally. Try again once the save completes.')},true);
-  document.addEventListener('submit',e=>{if(localSaving){e.preventDefault();e.stopImmediatePropagation();notify('A local save is still in progress. Try again.')}},true);
-  automaticBackup();setInterval(updateWorkspaceSync,2000);
+  window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&noteSession?.dirty&&!endingDeviceSession)flushNote(false)});
+  // No beforeunload handler: reload and close without confirmation prompts.
+  document.addEventListener('click',e=>{if(!localSaving||!e.target.closest?.('button'))return;e.preventDefault();e.stopImmediatePropagation();notify('Saving to Firebase. Try again once the save completes.')},true);
+  document.addEventListener('submit',e=>{if(localSaving){e.preventDefault();e.stopImmediatePropagation();notify('A cloud save is still in progress. Try again.')}},true);
+  setInterval(updateWorkspaceSync,2000);
 }
 
 function workspaceShortcut(e){
@@ -1903,4 +1786,14 @@ function workspaceShortcut(e){
   if(map[k]){e.preventDefault();go(map[k])}
   else if(k==='f'){e.preventDefault();fullscreenWorkspace()}
 }
-async function boot(){if(deviceMode==='choose'){showDeviceChooser();return}try{await initializeLocalStorage();initUpgrade();const launch=new URLSearchParams(location.search).get('watchlist');if(launch==='suggested')view='recommend';else if(['recent','recent100','watchlist'].includes(launch)||!currentRepair())filter='Watchlist';if(launch==='recent'||launch==='recent100'||launch==='watchlist'){try{const url=new URL(location.href);url.searchParams.delete('watchlist');history.replaceState(null,'',url.href)}catch{}}render();checkReleaseAlerts();}catch(e){console.error('Watch History startup:',e);window.showStartupError(e);return}if(!temporaryDevice&&'serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline support:',e));initCloud();queueCatalogue();setInterval(()=>{queueCatalogue(0);if(view==='library'&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary();checkReleaseAlerts();automaticBackup();runCatalogueRepair()},60000);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
+async function boot(){
+ try{
+  const u=new URL(location.href);if(u.searchParams.has('device')){u.searchParams.delete('device');history.replaceState(null,'',u.href)}
+  storageReady=true;initUpgrade();
+  const launch=u.searchParams.get('watchlist');if(launch==='suggested')view='recommend';else if(['recent','recent100','watchlist'].includes(launch))filter='Watchlist';
+  render();
+ }catch(e){console.error('Watch History startup:',e);window.showStartupError(e);return}
+ retireOldCaches().catch(()=>{});initCloud();
+ setInterval(()=>{if(endingDeviceSession)return;queueCatalogue(0);if(!syncVerified)scheduleSync(0)},60000);
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
