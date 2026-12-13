@@ -369,12 +369,70 @@ async function markTitleWatched(candidate,button){
   }catch(e){notify('Could not save viewing progress. Please try again.')}
   finally{bulkWatchBusy.delete(key);if(button){button.disabled=false;button.textContent=originalLabel}}
 }
+// Read-only catalogue previews, independent of saved viewing records.
+function previewPlainText(value){
+ return String(value||'').replace(/<[^>]*>/g,' ').replace(/&(?:nbsp|amp|lt|gt|quot|#39|apos);/gi,m=>({'&nbsp;':' ','&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&#39;':"'",'&apos;':"'"})[m.toLowerCase()]||m).replace(/\s+/g,' ').trim();
+}
+async function fetchCataloguePreview(t,signal){
+ const key=movieCredential(),external=String(t.externalId??''),validId=/^\d+$/.test(external),kind=t.type==='movie'?'movie':'tv';
+ let d={},cast=[],seasons=[],tmId=null,videos=[],providers=null,castUnavailable=false,detailUnavailable=false;
+ const maze=path=>getJSON('https://api.tvmaze.com/shows/'+external+path,{cache:'no-store',signal});
+ const tm=path=>tmdbRequestWithKey(key,path,signal);
+ const value=r=>r.status==='fulfilled'?r.value:null;
+ if(t.source==='maze'&&validId){
+  const result=await Promise.allSettled([maze(''),maze('/cast'),maze('/seasons')]);
+  d=value(result[0])||{};detailUnavailable=result[0].status==='rejected';castUnavailable=result[1].status==='rejected';
+  cast=(value(result[1])||[]).map(x=>({name:x.person?.name,role:x.character?.name,image:x.person?.image?.medium}));
+  seasons=(value(result[2])||[]).map(x=>({number:x.number,count:x.episodeOrder,year:x.premiereDate?.slice(0,4)}));
+  if(key&&d.externals?.imdb&&!signal?.aborted){try{const f=await tm('/find/'+encodeURIComponent(d.externals.imdb)+'?external_source=imdb_id');tmId=f.tv_results?.[0]?.id||null}catch{}}
+ }else if(t.source==='tmdb'&&validId&&key){
+  tmId=external;
+  const result=await Promise.allSettled([tm('/'+kind+'/'+external),tm('/'+kind+'/'+external+'/credits')]);
+  d=value(result[0])||{};detailUnavailable=result[0].status==='rejected';castUnavailable=result[1].status==='rejected';
+  cast=(value(result[1])?.cast||[]).map(x=>({name:x.name,role:x.character,image:x.profile_path?'https://image.tmdb.org/t/p/w185'+x.profile_path:''}));
+  seasons=(d.seasons||[]).filter(x=>x.season_number>0).map(x=>({number:x.season_number,count:x.episode_count,year:x.air_date?.slice(0,4)}));
+ }else{detailUnavailable=true;castUnavailable=true}
+ if(tmId&&key&&!signal?.aborted){
+  const path='/'+kind+'/'+encodeURIComponent(tmId);
+  const results=await Promise.allSettled([tm(path+'/videos'),tm(path+'/watch/providers')]);
+  videos=(value(results[0])?.results||[]).filter(x=>x.site==='YouTube'&&['Trailer','Teaser'].includes(x.type)&&x.key).slice(0,5);
+  providers=value(results[1])?.results?.CA||null;
+ }
+ const genres=(Array.isArray(d.genres)?d.genres:(t.genres||[])).map(g=>typeof g==='string'?g:g?.name).filter(Boolean);
+ return {detail:d,cast:cast.filter(c=>c.name).slice(0,36),seasons,genres,videos,providers,castUnavailable,detailUnavailable};
+}
+function cataloguePreviewHTML(t,p){
+ const d=p.detail,summary=previewPlainText(d.summary||d.overview||t.overview),runtime=d.averageRuntime||d.runtime||d.episode_run_time?.[0]||t.runtime;
+ const date=d.premiered||d.release_date||d.first_air_date||t.releaseDate||t.year||'',status=d.status||t.catalogStatus||'',rating=d.rating?.average??(d.vote_count>0?d.vote_average:null),network=d.network?.name||d.webChannel?.name||d.networks?.[0]?.name;
+ const bits=[date?['Released',date]:null,status?['Status',status]:null,runtime?['Runtime',runtime+' min']:null,typeof rating==='number'&&rating>0?['Catalogue rating',rating.toFixed(1)+' / 10']:null,network?['Network',network]:null,p.genres.length?['Genres',p.genres.join(' · ')]:null].filter(Boolean);
+ const cast=p.cast.map(c=>'<div class="preview-cast-card">'+(safeUrl(c.image)?'<img loading="lazy" class="preview-cast-photo" src="'+esc(safeUrl(c.image))+'" alt="">':'')+'<div><strong>'+esc(c.name)+'</strong>'+(c.role?'<div class="meta">'+esc(c.role)+'</div>':'')+'</div></div>').join('');
+ const seasons=p.seasons.length?'<section class="panel"><h3>Seasons ('+p.seasons.length+')</h3><div class="preview-season-list">'+p.seasons.map(s=>'<div><strong>Season '+esc(s.number)+'</strong><span class="meta">'+esc([s.year,Number.isInteger(s.count)?s.count+' episodes':''].filter(Boolean).join(' · '))+'</span></div>').join('')+'</div></section>':'';
+ const names=p.providers?[...new Set(['flatrate','rent','buy','ads','free'].flatMap(k=>(p.providers[k]||[]).map(x=>x.provider_name)).filter(Boolean))]:[];
+ const trailers=p.videos.map(v=>'<p><a target="_blank" rel="noopener noreferrer" href="https://www.youtube.com/watch?v='+encodeURIComponent(v.key)+'">'+esc(v.name||v.type)+'</a></p>').join('')||'<p><a target="_blank" rel="noopener noreferrer" href="https://www.youtube.com/results?search_query='+encodeURIComponent(t.title+' official trailer')+'">Find official trailers on YouTube</a></p>';
+ return (p.detailUnavailable?'<p class="notice">Some catalogue details are unavailable. '+(t.source==='tmdb'&&!movieCredential()?'Configure your TMDB key in Settings.':'Available information is shown below.')+'</p>':'')+
+ (bits.length?'<section class="panel preview-facts">'+bits.map(([k,v])=>'<div><span class="meta">'+esc(k)+'</span><strong>'+esc(v)+'</strong></div>').join('')+'</section>':'')+
+ '<section class="panel"><h3>Overview</h3><p>'+esc(summary||'No synopsis available.')+'</p></section>'+
+ '<section class="panel"><h3>Cast</h3>'+(cast?'<div class="up-cast preview-cast-grid">'+cast+'</div>':'<p class="muted">'+(p.castUnavailable?'Cast information could not be loaded.':'No cast information listed.')+'</p>')+'</section>'+seasons+
+ '<section class="panel"><h3>Trailers</h3>'+trailers+'<h3>Where to watch in Canada</h3><p>'+esc(names.join(' · ')||'Streaming provider information unavailable.')+'</p>'+(safeUrl(p.providers?.link)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(p.providers.link))+'">Check provider details</a>':'')+'<p class="notice">Catalogue information from TVMaze and/or TMDB. Streaming availability can change.</p></section>';
+}
+async function openCataloguePreview(id){
+ if(endingDeviceSession)return;
+ const saved=db.items[id],t=saved&&!saved.trashedAt&&['tv','movie'].includes(saved.type)?saved:currentResults.find(x=>x.id===id);
+ if(!t)return notify('This search result is no longer available. Search again.');
+ activeId=null;addingTitleId=null;
+ modal('Catalogue details','<div class="detailhero">'+poster(t)+'<div class="grow"><h2>'+esc(t.title)+'</h2><p class="meta">'+(t.type==='movie'?'Movie':'TV show')+' · '+esc(t.year||'')+'</p><p class="meta">Preview only · does not add to your library</p>'+(safeUrl(t.sourceUrl)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(t.sourceUrl))+'">Catalogue source</a>':'')+'</div></div><div id="cataloguePreviewBody" role="status"><p class="muted">Loading cast and catalogue information…</p></div>');
+ $('modal').scrollTop=0;$('modalBody').scrollTop=0;
+ const root=$('cataloguePreviewBody');
+ try{const p=await fetchCataloguePreview(t,sessionAbort.signal);if(!endingDeviceSession&&$('cataloguePreviewBody')===root)root.innerHTML=cataloguePreviewHTML(t,p)}
+ catch(e){if(!endingDeviceSession&&$('cataloguePreviewBody')===root)root.innerHTML='<p class="error">Catalogue information could not be loaded. Close and try again.</p>'}
+}
 function resultHTML(t,own,i){
   const m=own?t:match(t),s=catalogueStatus(m),progress=m&&m.type==='tv'?info(m):null;
   const trashed=!m&&Object.values(db.items).find(x=>x.trashedAt&&x.type===t.type&&(x.id===t.id||norm(x.title)===norm(t.title)&&(!x.year||!t.year||String(x.year)===String(t.year))));
   const removed=!m&&!!db.deleted[t.id];
+  const details='<button type="button" class="ghost catalogue-preview-button" data-id="'+esc(own?m.id:t.id)+'" onclick="openCataloguePreview(this.dataset.id)">View details</button>';
   const actions=m?'<button data-id="'+esc(m.id)+'" onclick="openDetail(this.dataset.id)">Open</button>'+(canBulkWatch(m)?watchedActionHTML(m,i,true):''):trashed?'<span class="meta">Previously deleted</span>':removed?'<span class="meta">Previously removed</span>':'<button class="primary" onclick="addResult('+Number(i)+',this)">Add to watchlist</button>'+watchedActionHTML(t,i,false);
-  return '<div class="searchresult catalogue-result '+viewingHighlight(m).cls+'">'+poster(t)+'<div class="grow"><strong>'+esc(t.title)+'</strong><div class="meta">'+(t.type==='movie'?'Movie':'TV show')+' '+esc(t.year||'')+'</div>'+(m&&viewingHighlight(m).label?viewingStateLabel(m,info(m)):'<span class="catalogue-status status-'+(trashed||removed?'paused':s.cls)+'">'+esc(trashed?'Previously deleted':removed?'Previously removed':s.label)+'</span>')+(progress?'<div class="meta">'+progress.watched+'/'+progress.total+' episodes watched</div>':'')+'</div><div class="catalogue-result-actions">'+actions+'</div></div>';
+  return '<div class="searchresult catalogue-result '+viewingHighlight(m).cls+'">'+poster(t)+'<div class="grow"><button type="button" class="catalogue-title-link" data-id="'+esc(own?m.id:t.id)+'" onclick="openCataloguePreview(this.dataset.id)">'+esc(t.title)+'</button><div class="meta">'+(t.type==='movie'?'Movie':'TV show')+' '+esc(t.year||'')+'</div>'+(m&&viewingHighlight(m).label?viewingStateLabel(m,info(m)):'<span class="catalogue-status status-'+(trashed||removed?'paused':s.cls)+'">'+esc(trashed?'Previously deleted':removed?'Previously removed':s.label)+'</span>')+(progress?'<div class="meta">'+progress.watched+'/'+progress.total+' episodes watched</div>':'')+'</div><div class="catalogue-result-actions">'+details+actions+'</div></div>';
 }
 async function addResult(i,b){let t=currentResults[i];if(!t)return;let m=match(t);if(m)return openDetail(m.id);b.disabled=true;b.textContent='Adding…';try{t={...t,seasons:{},addedAt:now(),rating:'',notes:'',status:'watchlist'};if(t.type==='tv')await fetchSeasons(t);if(t.type==='movie'&&t.source==='tmdb'&&movieCredential())try{const d=await tget('/movie/'+t.externalId);t.runtime=d.runtime||0;t.releaseDate=d.release_date||t.releaseDate||'';t.genres=(d.genres||[]).map(x=>x.name)}catch{}const existing=match(t);if(existing){b.disabled=false;b.textContent='Open';return openDetail(existing.id)}if(db.items[t.id]?.trashedAt||db.deleted[t.id]){b.disabled=false;b.textContent='Add to watchlist';notify('This title was previously removed.');return}if(!await saveNewTitle(t)){b.disabled=false;b.textContent='Add to watchlist'}}catch(e){notify('Could not load episodes. Try again or add manually.');b.disabled=false;b.textContent='Add'}}
 function applyCatalogue(t,show,list,premieres,trackNew=false){const old=t.seasons||{},map={},priorById=new Map(Object.values(old).flatMap(x=>x.episodes).map(e=>[e.id,e])),newIds=new Set(t.newEpisodeIds||[]),newSeasons=new Set(t.newSeasonNumbers||[]);for(const e of list){if(!Number.isInteger(e.season)||!Number.isInteger(e.number)||e.id==null)continue;const id='maze-ep-'+e.id,prior=priorById.get(id),s=map[e.season]||={number:e.season,episodes:[]};s.episodes.push({id,season:e.season,number:e.number,title:e.name||'Episode '+e.number,runtime:e.runtime||prior?.runtime||0,airdate:e.airdate||'',releaseUnknown:!e.airdate&&!prior?.watched&&(!prior||!!prior.releaseUnknown),watched:prior?.watched||null});if(trackNew&&!prior)newIds.add(id);if(trackNew&&!old[e.season])newSeasons.add(e.season)}for(const s of Object.values(old))for(const e of s.episodes)if(e.watched&&!Object.values(map).some(x=>x.episodes.some(y=>y.id===e.id)))(map[s.number]||={number:s.number,episodes:[]}).episodes.push(e);for(const s of Object.values(map))s.episodes.sort((a,b)=>a.number-b.number);t.seasons=map;if(show?.status)t.catalogStatus=show.status;if(show?.image?.medium)t.poster=show.image.medium;if(Array.isArray(show?.genres))t.genres=show.genres;if(show?.averageRuntime||show?.runtime)t.runtime=show.averageRuntime||show.runtime;if(premieres)t.seasonPremieres=premieres;t.newEpisodeIds=[...newIds].filter(id=>episodes(t).some(e=>e.id===id&&!e.watched));t.newSeasonNumbers=[...newSeasons].filter(n=>map[n]?.episodes.some(e=>!e.watched));return t}
