@@ -493,7 +493,7 @@ function old_renameNoteCategory(id){
 }
 
 async function deleteNoteCategory(id){
-  if(!validNoteCategory(id)||!confirm('Delete this category? Its notes will remain under Uncategorized.'))return false;
+  if(!validNoteCategory(id))return false;
   if(!await deleteLocalRecord(id,db.items[id]))return false;
   if(noteCategoryFilter===id)noteCategoryFilter='';
   renderNoteList();manageNoteCategories();notify('Category deleted. Notes kept.');return true;
@@ -822,7 +822,8 @@ async function recordUpdate(t,quiet=false){
 }
 async function moveToTrash(id){
  const t=db.items[id];if(!t||t.trashedAt)return false;
- if(!confirm('Permanently delete "'+t.title+'"? There is no undo.'))return false;
+ // Notepad deletes immediately; retain the unrelated watch-history confirmation.
+ if(t.type!=='note'&&!confirm('Permanently delete "'+t.title+'"? There is no undo.'))return false;
  if(!await deleteLocalRecord(id,t))return false;
  if(noteSession?.id===id){noteSession=null;clearTimeout(autosaveTimer)}
  await closeModal();render();notify('Deleted online');return true;
@@ -1318,17 +1319,10 @@ async function trashCategoryNotes(categoryId){
   if(view!=='notepad'||categoryId!==noteCategoryFilter||$('modal').open)return false;
   const notes=categoryNotesToDelete(categoryId);
   if(!notes.length){notify('No notes to delete in this category');return false}
-  const name=categoryId?noteCategoryPath(categoryId):'Uncategorized';
-  const count=notes.length,archived=notes.filter(t=>t.archived).length;
-  const message='Permanently delete all '+count.toLocaleString()+' '+(count===1?'note':'notes')+' in "'+name+'"?'
-    +(archived?'\n\nThis includes '+archived.toLocaleString()+' archived '+(archived===1?'note.':'notes.'):'')
-    +'\n\nAll notes in this exact category are affected, even if hidden by search, pin or archive filters. Subcategories, other categories and the category itself will remain unchanged.'
-    +'\n\nThe deletion is permanent across devices. There is no undo.';
-  if(!confirm(message))return false;
-  const stamp=now();
+  const count=notes.length;
   const saved=await mutateLibrary(draft=>{
     const current=categoryNotesToDelete(categoryId);
-    if(current.length!==notes.length||notes.some(t=>draft.items[t.id]!==t))throw Error('The category contents changed. Review and confirm again.');
+    if(current.length!==notes.length||notes.some(t=>draft.items[t.id]!==t))throw Error('The category contents changed. Refresh and try again.');
     for(const t of notes){delete draft.items[t.id];delete draft.deleted[t.id]}
   });
   if(!saved.ok)return false;
@@ -1401,14 +1395,10 @@ async function trashNoteGroup(anchorId){
   if(!info||anchor.type!=='note'||anchor.trashedAt)return false;
   const members=allNotes().filter(t=>t.noteBatch?.id===info.id),batch=collectNoteBatch(anchorId,false,members);
   if(!members.length||batch.state==='conflict'){notify('The group has conflicting part information. Delete the affected notes individually.');return false}
-  const count=members.length,outside=noteCategoryFilter==='all'?0:members.filter(t=>noteCategoryId(t)!==noteCategoryFilter).length,archived=members.filter(t=>t.archived).length;
-  if(!confirm('Permanently delete all '+count.toLocaleString()+' remaining parts of "'+info.name+'"?'
-    +(outside?'\n\nThis includes '+outside+' part(s) in other categories.':'')
-    +(archived?'\n\nThis includes '+archived+' archived part(s).':'')
-    +'\n\nOnly this imported group will be affected. Notes in other groups and the categories themselves remain unchanged. The deletion is permanent across devices.'))return false;
-  const stamp=now(),saved=await mutateLibrary(draft=>{
+  const count=members.length;
+  const saved=await mutateLibrary(draft=>{
     const current=allNotes().filter(t=>t.noteBatch?.id===info.id);
-    if(current.length!==members.length||members.some(t=>draft.items[t.id]!==t))throw Error('This group changed. Review it and confirm again.');
+    if(current.length!==members.length||members.some(t=>draft.items[t.id]!==t))throw Error('This group changed. Refresh and try again.');
     for(const t of members){delete draft.items[t.id];delete draft.deleted[t.id]}
   });
   if(!saved.ok)return false;
