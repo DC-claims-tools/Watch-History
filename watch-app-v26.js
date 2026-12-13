@@ -772,7 +772,8 @@ async function recordUpdate(t,quiet=false){
   if(!saved.ok)return false;pushRecord(id);if(!quiet)notify('Saved on this device');return true;
 }
 async function moveToTrash(id){
-  const t=db.items[id];if(!t||t.trashedAt||!confirm('Move this item to the recycle bin? You can restore it later.'))return false;
+  const t=db.items[id];if(!t||t.trashedAt)return false;
+  if(t.type!=='note'&&!confirm('Move this item to the recycle bin? You can restore it later.'))return false;
   if(!await recordUpdate({...t,trashedAt:now()},true))return false;
   if(noteSession?.id===id){noteSession=null;clearTimeout(autosaveTimer)}
   await closeModal();render();notify('Moved to recycle bin');return true;
