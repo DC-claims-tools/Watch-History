@@ -304,6 +304,9 @@ function installNoteStyles(){
   .np-manage-row .grow{min-width:80px;overflow-wrap:anywhere}
   .np-manage-row button{font-size:12px;padding:7px 9px}
   .np-note-form .note-editor{min-height:300px}
+  .np-plain-note .note-editor{font-family:Consolas,ui-monospace,SFMono-Regular,monospace;line-height:1.5;font-size:14px;tab-size:4;resize:vertical;min-height:55dvh}
+  .np-plain-status{gap:8px;flex-wrap:wrap;margin-top:6px}
+  .np-plain-status #noteCount{font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}
   .np-editor-actions{position:sticky;bottom:0;z-index:1;background:var(--panel);border-top:1px solid var(--line);padding:12px 0 2px}
   @media(max-width:720px){
     .np-workspace{display:block;margin-top:7px}
@@ -1234,7 +1237,7 @@ function renderNoteList(){
   $('noteCategories').innerHTML=filters.map(c=>'<button type="button" class="np-cat '+(noteCategoryFilter===c.id?'active':'')+'" data-id="'+esc(c.id)+'" onclick="selectNoteCategory(this.dataset.id)"><span class="np-cat-name">'+esc(c.title)+'</span><span class="np-count">'+c.count+'</span></button>').join('');
   const q=noteQuery.toLowerCase().trim(),current=filters.find(c=>c.id===noteCategoryFilter),visible=notes.filter(t=>(noteCategoryFilter==='all'||noteCategoryId(t)===noteCategoryFilter)&&(!q||[t.title,t.text,noteCategoryName(t)].some(v=>String(v||'').toLowerCase().includes(q)))).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(noteSort==='title'?a.title.localeCompare(b.title):String(b[noteSort==='created'?'addedAt':'updatedAt']||'').localeCompare(String(a[noteSort==='created'?'addedAt':'updatedAt']||''))));
   $('noteHeading').innerHTML='<div><h2>'+esc(current.title)+'</h2><div class="meta">'+visible.length+' notes</div></div><button class="ghost" onclick="go(\'trash\')">Recycle bin</button>';
-  root.innerHTML=visible.length?'<div class="note-grid">'+visible.map(t=>'<article class="up-note '+noteColor(t)+'"><button class="note-card" data-id="'+esc(t.id)+'" onclick="editNote(this.dataset.id)"><span class="np-card-category">'+esc(noteCategoryName(t))+'</span><strong>'+esc(t.title||'Untitled note')+'</strong><div class="note-preview">'+esc(t.text||'Empty note')+'</div><div class="meta">Edited '+esc(dateText(t.updatedAt))+'</div></button><div class="up-card-actions"><button class="ghost" data-id="'+esc(t.id)+'" onclick="toggleNoteFlag(this.dataset.id,\'pinned\')">'+(t.pinned?'Unpin':'Pin')+'</button><button class="ghost" data-id="'+esc(t.id)+'" onclick="toggleNoteFlag(this.dataset.id,\'archived\')">'+(t.archived?'Unarchive':'Archive')+'</button></div></article>').join('')+'</div>':'<div class="empty"><h3>No matching notes</h3><button class="primary" onclick="editNote()">Create a note</button></div>';
+  root.innerHTML=visible.length?'<div class="note-grid">'+visible.map(t=>'<article class="up-note '+noteColor(t)+'"><button class="note-card" data-id="'+esc(t.id)+'" onclick="editNote(this.dataset.id)"><span class="np-card-category">'+esc(noteCategoryName(t))+'</span><strong>'+esc(t.title||'Untitled note')+'</strong><div class="note-preview">'+esc(t.text?t.text.slice(0,240)+(t.text.length>240?'…':''):'Empty note')+'</div><div class="meta">Edited '+esc(dateText(t.updatedAt))+'</div></button><div class="up-card-actions"><button class="ghost" data-id="'+esc(t.id)+'" onclick="toggleNoteFlag(this.dataset.id,\'pinned\')">'+(t.pinned?'Unpin':'Pin')+'</button><button class="ghost" data-id="'+esc(t.id)+'" onclick="toggleNoteFlag(this.dataset.id,\'archived\')">'+(t.archived?'Unarchive':'Archive')+'</button></div></article>').join('')+'</div>':'<div class="empty"><h3>No matching notes</h3><button class="primary" onclick="editNote()">Create a note</button></div>';
 }
 function toggleNoteFlag(id,key){const t=db.items[id];if(t?.type!=='note'||!['pinned','archived'].includes(key))return;if(recordUpdate({...t,[key]:!t[key]},true))renderNoteList()}
 function noteHistory(previous){
@@ -1242,34 +1245,38 @@ function noteHistory(previous){
   const list=[{title:previous.title,text:previous.text,at:previous.updatedAt},...(Array.isArray(previous.revisions)?previous.revisions:[])].filter(x=>typeof x?.text==='string'&&typeof x.title==='string');
   let used=0;return list.filter(x=>{used+=x.text.length+x.title.length;return used<=60000}).slice(0,5);
 }
-function noteFormat(kind){
-  const t=$('noteText');if(!t)return;let a=t.selectionStart,b=t.selectionEnd,v=t.value.slice(a,b),prefix='',suffix='';
-  if(kind==='bold'){prefix='**';suffix='**'}else if(kind==='italic'){prefix='*';suffix='*'}else if(kind==='underline'){prefix='__';suffix='__'}else if(kind==='highlight'){prefix='==';suffix='=='}else if(kind==='list')prefix='\n- ';else if(kind==='check')prefix='\n- [ ] ';else if(kind==='heading')prefix='\n## ';
-  if(kind==='undo'||kind==='redo'){t.focus();document.execCommand(kind);t.dispatchEvent(new Event('input'));return}
-  t.focus();t.setRangeText(prefix+v+suffix,a,b,'end');t.dispatchEvent(new Event('input'));
+function notePasteFits(current,start,end,pasted){
+  return current.length-(end-start)+pasted.replace(/\r\n?/g,'\n').length<=100000;
 }
-function safeNoteInline(s){return esc(s).replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>').replace(/__([^_\n]+)__/g,'<u>$1</u>').replace(/==([^=\n]+)==/g,'<mark>$1</mark>').replace(/\*([^*\n]+)\*/g,'<em>$1</em>')}
-function drawNotePreview(){
-  const box=$('noteRichPreview'),t=$('noteText');if(!box||!t)return;
-  box.innerHTML=t.value.split('\n').map((line,i)=>{const c=line.match(/^\s*-\s*\[([ xX])\]\s*(.*)$/);if(c)return '<label class="up-checkline"><input type="checkbox" data-line="'+i+'" '+(c[1]!==' '?'checked':'')+' onchange="checkNoteLine(+this.dataset.line,this.checked)"><span>'+safeNoteInline(c[2])+'</span></label>';if(/^## /.test(line))return '<h3>'+safeNoteInline(line.slice(3))+'</h3>';return '<div>'+safeNoteInline(line)+'</div>'}).join('');
-}
-function checkNoteLine(i,on){const t=$('noteText'),lines=t.value.split('\n');lines[i]=lines[i].replace(/^(\s*-\s*\[)[ xX](\])/,'$1'+(on?'x':' ')+'$2');t.value=lines.join('\n');t.dispatchEvent(new Event('input'))}
 function editNote(id){
   if(noteSession&&!flushNote(false))return;
   const existing=id?db.items[id]:null;if(id&&(existing?.type!=='note'||existing.trashedAt))return notify('Note is not available');
   activeId=null;const noteId=id||'note-'+uid(),category=existing?noteCategoryId(existing):validNoteCategory(noteCategoryFilter)?noteCategoryFilter:'';
   noteSession={id:noteId,base:existing?.updatedAt||'',original:existing?{...existing}:null,dirty:false,historyCaptured:false};
-  modal(existing?'Edit note':'New note','<form id="noteForm" class="np-note-form"><div class="field"><label for="noteTitle">Title</label><input id="noteTitle" maxlength="200" value="'+esc(existing?.title||'')+'" placeholder="Untitled note"></div><div class="formgrid"><div class="field"><label for="noteCategory">Category</label><select id="noteCategory"><option value="">Uncategorized</option>'+allNoteCategories().map(c=>'<option value="'+esc(c.id)+'" '+(c.id===category?'selected':'')+'>'+esc(noteCategoryPath(c.id))+'</option>').join('')+'</select></div><div class="field"><label for="noteColor">Colour</label><select id="noteColor">'+['slate','green','blue','purple','amber','rose'].map(c=>'<option '+(noteColor(existing)===c?'selected':'')+'>'+c+'</option>').join('')+'</select></div></div><div class="row up-format">'+[['bold','Bold'],['italic','Italic'],['underline','Underline'],['highlight','Highlight'],['heading','Heading'],['list','List'],['check','Checklist'],['undo','Undo'],['redo','Redo']].map(([k,l])=>'<button type="button" data-kind="'+k+'" onclick="noteFormat(this.dataset.kind)">'+l+'</button>').join('')+'<button type="button" onclick="$(\'modal\').classList.toggle(\'up-full-note\')">Full screen</button></div><div class="field"><label for="noteText">Your note</label><textarea id="noteText" class="note-editor" maxlength="100000" rows="15">'+esc(existing?.text||'')+'</textarea><div id="noteCount" class="meta"></div></div><details class="panel" open><summary>Formatted preview & interactive checklist</summary><div id="noteRichPreview" class="up-rich-preview"></div></details><div id="noteAutoStatus" class="meta" role="status">Changes save automatically while typing.</div><div class="row np-editor-actions"><button class="primary" type="submit">Save & close</button><button type="button" onclick="showNoteRevisions()">Versions</button><button type="button" onclick="closeModal()">Close</button>'+(existing?'<button type="button" class="danger ghost" data-id="'+esc(noteId)+'" onclick="deleteNote(this.dataset.id)">Delete</button>':'')+'</div></form>');
-  $('noteCategory').value=category;const update=()=>{$('noteCount').textContent=$('noteText').value.length.toLocaleString()+' characters';drawNotePreview()};
+  modal(existing?'Edit note':'New note','<form id="noteForm" class="np-note-form np-plain-note"><div class="formgrid"><div class="field"><label for="noteTitle">Title</label><input id="noteTitle" maxlength="200" value="'+esc(existing?.title||'')+'" placeholder="Untitled note"></div><div class="field"><label for="noteCategory">Category</label><select id="noteCategory"><option value="">Uncategorized</option>'+allNoteCategories().map(c=>'<option value="'+esc(c.id)+'" '+(c.id===category?'selected':'')+'>'+esc(noteCategoryPath(c.id))+'</option>').join('')+'</select></div></div><div class="field"><label for="noteText">Note</label><textarea id="noteText" class="note-editor" maxlength="100000" rows="20" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" placeholder="Write notes or paste code here…"></textarea><div class="split np-plain-status"><div id="noteAutoStatus" class="meta" role="status">Changes save automatically.</div><div id="noteCount" class="meta"></div></div></div><div class="row np-editor-actions"><button class="primary" type="submit">Save & close</button><button type="button" class="ghost" onclick="closeModal()">Close</button>'+(existing?'<button type="button" class="ghost" onclick="showNoteRevisions()">Versions</button><button type="button" class="danger ghost" data-id="'+esc(noteId)+'" onclick="deleteNote(this.dataset.id)">Delete</button>':'')+'</div></form>');
+  $('modal').classList.add('up-full-note');
+  $('noteCategory').value=category;
+  const editor=$('noteText');editor.value=existing?.text||'';
+  const update=()=>{$('noteCount').textContent=editor.value.length.toLocaleString()+' / 100,000 characters'};
   const dirty=()=>{if(!noteSession)return;noteSession.dirty=true;update();$('noteAutoStatus').textContent='Unsaved changes…';clearTimeout(autosaveTimer);autosaveTimer=setTimeout(()=>flushNote(false),1800)};
-  for(const k of ['noteTitle','noteText','noteCategory','noteColor'])$(k).addEventListener('input',dirty);
+  for(const k of ['noteTitle','noteText','noteCategory'])$(k).addEventListener('input',dirty);
+  editor.addEventListener('paste',e=>{
+    if(!e.clipboardData)return;
+    const pasted=e.clipboardData.getData('text/plain');
+    if(!notePasteFits(editor.value,editor.selectionStart,editor.selectionEnd,pasted)){
+      e.preventDefault();
+      const remaining=100000-editor.value.length+(editor.selectionEnd-editor.selectionStart);
+      notify('Paste exceeds the 100,000-character limit. '+remaining.toLocaleString()+' characters available. Paste the remaining code into another note.');
+    }
+  });
   $('noteForm').onsubmit=e=>{e.preventDefault();if(flushNote(true))closeModal()};
   update();
 }
 function flushNote(interactive=false){
   clearTimeout(autosaveTimer);const s=noteSession;if(!s||!s.dirty)return true;
   if(!$('noteText'))return false;
-  const title=$('noteTitle').value.trim()||'Untitled note',text=$('noteText').value,selected=$('noteCategory').value,categoryId=validNoteCategory(selected)?selected:'',color=$('noteColor').value;
+  const title=$('noteTitle').value.trim()||'Untitled note',text=$('noteText').value,selected=$('noteCategory').value,categoryId=validNoteCategory(selected)?selected:'',color=noteColor(s.original);
+  if(text.length>100000){$('noteAutoStatus').textContent='Note exceeds 100,000 characters. Shorten it before saving.';if(interactive)notify('Maximum 100,000 characters per note');return false}
   if(!text.trim()&&title==='Untitled note'&&!db.items[s.id]){s.dirty=false;return true}
   let old=db.items[s.id];
   if((old?.updatedAt||'')!==s.base||db.deleted[s.id]&&db.deleted[s.id]>s.base){
@@ -1278,7 +1285,7 @@ function flushNote(interactive=false){
     s.id='note-'+uid();s.base='';old=null;s.historyCaptured=false;
   }
   const revisions=!s.historyCaptured?noteHistory(old):old?.revisions||[];
-  if(!recordUpdate({...old,id:s.id,type:'note',title,text,categoryId,color,addedAt:old?.addedAt||now(),revisions},true))return false;
+  if(!recordUpdate({...old,id:s.id,type:'note',title,text,categoryId,color:old?.color??color,addedAt:old?.addedAt||now(),revisions},true))return false;
   s.base=db.items[s.id].updatedAt;s.dirty=false;s.historyCaptured=true;$('noteAutoStatus').textContent='Saved on this device · syncing online';renderNoteList();return true;
 }
 function showNoteRevisions(){
