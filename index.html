@@ -86,4 +86,49 @@ body:has(.navigation-drawer[open]){overflow:hidden}
 .watched-library-heading .meta{font-size:12px}
 .watched-library-section .media-section{margin-top:12px}
 
+
+/* Distinct TV and movie sections, including the Already watched board.
+   Scope to #cards so this takes precedence over the app's generated styles. */
+#cards .media-board{gap:28px;align-items:start}
+#cards .media-board .media-section{
+  --media-section-color:#60a5fa;
+  --media-heading-bg:#203f70;
+  --media-heading-text:#eff6ff;
+  box-sizing:border-box;min-width:0;margin:0;padding:14px;
+  border:2px solid var(--media-section-color);
+  border-radius:var(--radius,14px);
+  background:var(--panel);
+  background:color-mix(in srgb,var(--panel) 93%,var(--media-section-color) 7%);
+  box-shadow:0 3px 14px color-mix(in srgb,var(--media-section-color) 13%,transparent);
+}
+#cards .media-board .media-section.media-movie{
+  --media-section-color:#a78bfa;
+  --media-heading-bg:#503782;
+  --media-heading-text:#faf5ff;
+}
+#cards .media-board .media-section-heading{
+  display:flex;align-items:center;justify-content:space-between;
+  flex-wrap:wrap;gap:12px;
+  margin:-14px -14px 16px;padding:15px 16px;
+  background:var(--media-heading-bg);
+  border:0;border-bottom:3px solid var(--media-section-color);
+  border-radius:calc(var(--radius,14px) - 2px) calc(var(--radius,14px) - 2px) 0 0;
+}
+#cards .media-board .media-section-heading h2{
+  margin:0 0 3px;color:var(--media-heading-text);font-size:24px;
+  font-weight:850;text-transform:uppercase;letter-spacing:.045em;line-height:1.2
+}
+#cards .media-board .media-section-heading .meta{color:var(--media-heading-text);opacity:.87}
+#cards .media-board .media-section-heading .media-add{
+  color:var(--media-heading-text);border-color:var(--media-section-color);
+  background:transparent;font-weight:650
+}
+#cards .media-board .media-section-heading .media-add:hover{background:#ffffff18}
+@media(max-width:900px){
+  #cards .media-board{gap:22px}
+  #cards .media-board .media-section{padding:10px}
+  #cards .media-board .media-section-heading{margin:-10px -10px 13px;padding:12px}
+  #cards .media-board .media-section-heading h2{font-size:21px}
+}
+
 </style></head><body><div class="menu-strip" id="menuStrip"><div class="menu-strip-inner"><button id="menuToggle" class="menu-toggle" type="button" aria-label="Open navigation menu" aria-controls="navigationDrawer" aria-expanded="false" onclick="openNavigation()"><svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><span class="current-section" id="currentSection" aria-hidden="true">Library</span><div class="header-action" id="headerAction"></div></div><div id="actionStatus" class="action-status hidden" role="status" aria-live="polite"></div></div><dialog id="navigationDrawer" class="navigation-drawer" aria-label="Navigation"><div class="drawer-content"><div class="drawer-head"><span class="sr-only">Navigation</span><button type="button" class="ghost drawer-close" aria-label="Close navigation menu" onclick="closeNavigation()"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><nav class="nav" id="nav" aria-label="Main navigation"></nav><div class="sidefoot"><span id="cloudState" hidden></span></div></div></dialog><div class="shell"><main class="main" id="main"><h1>Watch History</h1><p class="sub">Loading your personal library…</p><noscript>Enable JavaScript in your browser to use Watch History.</noscript></main></div><dialog id="modal"><div class="modalhead"><div class="grow"><h3 id="modalTitle"></h3><div id="modalNotice" class="modal-notice hidden" role="status" aria-live="polite"></div></div><button class="ghost" onclick="closeModal()" aria-label="Close dialog">Close</button></div><div class="modalbody" id="modalBody"></div></dialog><input type="file" id="fileInput" accept="application/json,.json" autocomplete="off" hidden><script>window.showStartupError=function(e){var main=document.getElementById('main');if(!main)return;main.textContent='';var h=document.createElement('h1');h.textContent='Watch History could not start';var p=document.createElement('p');p.textContent='Your saved records have not been cleared. Refresh the page. If the issue continues, send this message: '+String(e&&e.message||e||'Unknown startup error');main.append(h,p);};window.addEventListener('error',function(e){if(e.filename&&e.filename.includes('watch-app-v26.js'))window.showStartupError(e.error||e.message);});</script><script defer src="./watch-cloud-projected.js?v=2" onerror="window.showStartupError('Cloud storage script did not load. Refresh and try again.')"></script><script defer src="./watch-app-v26.js?v=watched-bottom-v57" onerror="window.showStartupError('Application script did not load. Refresh and try again.')"></script></body></html>
