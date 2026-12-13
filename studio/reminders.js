@@ -3,7 +3,7 @@ window.PlannerReminders=(()=>{
 "use strict";
 const Q=window.PlannerRepeat,S=window.Studio,{$,e,attr,btn,pill,panel,empty,section,say,save,render,today}=S;
 const KEY="personal-planner-reminder-connection-v1", OFFSETS=[24,12,4,2,1];
-let cfg=null,verified=false,busy=false,message="",cloud=null,runId=0;
+let cfg=null,verified=false,busy=false,message="",cloud=null,runId=0,advanced=false;
 function endpoint(s){
  let u=new URL(String(s||"").trim());
  if(u.protocol!=="https:"||u.hostname!=="script.google.com"||u.port||u.username||u.password||u.search||u.hash||!/^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(u.pathname))throw Error("Paste the deployed Apps Script web app URL ending in /exec.");
@@ -11,7 +11,7 @@ function endpoint(s){
 }
 function key(s){let t=String(s||"").trim();if(!/^[a-fA-F0-9]{64}$/.test(t))throw Error("Paste the 64-character private connection key from your script execution log.");return t}
 try{let stored=localStorage.getItem(KEY);if(stored){let v=JSON.parse(stored);cfg={url:endpoint(v.url),token:key(v.token),remember:true}}}catch(err){cfg=null}
-function setCfg(c){cfg=c;verified=false;cloud=null;runId++;try{if(c?.remember)localStorage.setItem(KEY,JSON.stringify({url:c.url,token:c.token}));else localStorage.removeItem(KEY)}catch(err){message="Connection is available only in this session; browser storage was unavailable."}}
+function setCfg(c){cfg=c;verified=false;advanced=false;cloud=null;runId++;try{if(c?.remember)localStorage.setItem(KEY,JSON.stringify({url:c.url,token:c.token}));else localStorage.removeItem(KEY)}catch(err){message="Connection is available only in this session; browser storage was unavailable."}}
 function queue(){if(!Array.isArray(S.data.reminderQueue))S.data.reminderQueue=[];return S.data.reminderQueue}
 function local(id){return S.data.tasks.find(r=>r.id===id)}
 function validTimed(r){return !!r?.time&&Number.isFinite(Date.parse(r.startAt))}
@@ -63,7 +63,7 @@ async function api(action,extra={},connection=cfg){
 }
 function display(text){message=text;try{render()}catch(err){say(text)}}
 function verifyVersion(p){if(p.service!=="personal-planner-reminders"||!p.installed)throw Error("Wrong or uninstalled reminder service.");if(p.version!==2||p.completion!==true||p.customReminders!==true||p.recurrence!==true)throw Error("Update your Apps Script to v4 before synchronizing. Copy the complete script, replace Code.gs, save, then deploy a new version. Your existing key and recipient are retained.")}
-async function ping(){const payload=await api("ping");verifyVersion(payload);verified=true;return payload}
+async function ping(){const payload=await api("ping");verifyVersion(payload);advanced=payload.advancedReminders===true;verified=true;return payload}
 function applyRemote(r,event,state,revision){if(!r)return;r.reminderStatus=state;r.reminderRevision=event?.revision??revision;r.reminderEvent=event||null;delete r.reminderError;if(event?.series)r.paused=!!event.paused;if(state==="completed"){r.status="Done";}}
 
 async function flush(){
@@ -106,14 +106,14 @@ async function connect(v){
  try{
   const p=await api("ping",{},temp);
   verifyVersion(p);
-  setCfg(temp);verified=true;message="Connection verified. Save a timed appointment to schedule reminders, or synchronize existing items below.";
+  setCfg(temp);advanced=p.advancedReminders===true;verified=true;message="Connection verified. Save a timed appointment to schedule reminders, or synchronize existing items below.";
  }catch(err){message=err.message}
  finally{busy=false;render();say(message)}
  if(verified&&queue().length)await flush()
 }
 async function refreshCloud(){
  if(!cfg||busy)return;
- busy=true;try{if(!verified)await ping();const p=await api("list");if(!Array.isArray(p.events))throw Error("Invalid cloud schedule response.");cloud=p;for(const remote of p.events){if(remote.seriesId){if(!queue().some(op=>op.id===remote.id||op.id===remote.seriesId))applyOccurrenceRemote(remote);continue}const r=local(remote.id);if(r&&!queue().some(op=>op.id===r.id)&&Date.parse(r.startAt)===Date.parse(remote.startAt)&&Number(r.reminderRevision||0)<=remote.revision){applyRemote(r,remote,remote.completed?"completed":"scheduled",remote.revision)}}save();message="Cloud schedule retrieved."}catch(err){message=err.message;verified=false}
+ busy=true;try{if(!verified)await ping();const p=await api("list");if(!Array.isArray(p.events))throw Error("Invalid cloud schedule response.");cloud=p;advanced=p.advancedReminders===true;for(const remote of p.events){if(remote.seriesId){if(!queue().some(op=>op.id===remote.id||op.id===remote.seriesId))applyOccurrenceRemote(remote);continue}const r=local(remote.id);if(r&&!queue().some(op=>op.id===r.id)&&Date.parse(r.startAt)===Date.parse(remote.startAt)&&Number(r.reminderRevision||0)<=remote.revision){applyRemote(r,remote,remote.completed?"completed":"scheduled",remote.revision)}}save();message="Cloud schedule retrieved."}catch(err){message=err.message;verified=false}
  finally{busy=false;render();say(message)}
 }
 async function testMail(){
@@ -149,6 +149,20 @@ function cloudPanel(){
  return panel("Cloud reminder schedule",'<div class="row between"><div><span class="small">Last scheduler check: '+e(cloud.lastRun?new Date(cloud.lastRun).toLocaleString():"Not recorded yet")+'</span><p class="small">Remaining planner email budget (estimate): '+e(cloud.quota)+'</p></div>'+btn("Refresh","gas-refresh")+'</div>'+
  (events.length?'<div class="stack">'+events.map(r=>'<div class="life-record"><div class="row between"><div><strong>'+e(r.title)+'</strong><div class="small">'+e(r.series?(Q.description(r.recurrence)+(r.paused?" · Paused":" · Active")+" · "+r.time):r.startAt)+" · "+e(r.zone)+'</div></div>'+(r.completed?pill("Completed — emails stopped","good"):r.skipped?pill("Skipped — emails stopped","good"):btn(r.series?"Cancel entire series":r.seriesId?"Skip occurrence":"Cancel cloud reminders","gas-cancel-remote",attr("data-id",r.id),"danger"))+'</div><div class="life-server-states">'+(Array.isArray(r.reminders)?r.reminders.map(x=>'<div><span class="small">'+e(reminderLabel(x))+'</span> <strong>'+e(stateLabel(x.state))+'</strong></div>').join(""):"")+'</div></div>').join("")+'</div>':empty("No appointments are currently stored in this reminder service.")))
 }
+function digestPanel(){
+ if(!cfg)return panel("Advanced email reminders",empty("Connect your existing reminder service first."));
+ if(!advanced)return panel("Advanced email reminders",'<p class="small">Update your existing script to v5 to enable email snooze links and daily summaries. Copy the complete script below, replace Code.gs, save and deploy a new version. Your existing connection remains valid.</p>'+btn("Refresh cloud schedule","gas-refresh"));
+ const d=cloud?.digestSettings;
+ if(!d)return panel("Advanced email reminders",'<p>Refresh the cloud schedule to load your current email preferences.</p>'+btn("Refresh cloud schedule","gas-refresh"));
+ const localZone=Intl.DateTimeFormat().resolvedOptions().timeZone||"America/Moncton";
+ return panel("Advanced email reminders",'<p class="muted">Every new reminder email offers a private Snooze link for an extra email in 15, 30 or 60 minutes. Confirming a snooze does not change other scheduled reminders. Completing the item cancels any pending snooze.</p><form data-form="gas-digest"><div class="fields"><label class="field"><span>Daily agenda</span><select name="agenda"><option value="no"'+(!d.agenda?' selected':'')+'>Off</option><option value="yes"'+(d.agenda?' selected':'')+'>On</option></select></label><label class="field"><span>Agenda time</span><input name="agendaTime" type="time" required'+attr("value",d.agendaTime||"07:00")+'></label><label class="field"><span>Unfinished-items summary</span><select name="summary"><option value="no"'+(!d.summary?' selected':'')+'>Off</option><option value="yes"'+(d.summary?' selected':'')+'>On</option></select></label><label class="field"><span>Summary time</span><input name="summaryTime" type="time" required'+attr("value",d.summaryTime||"20:00")+'></label><label class="field"><span>Time zone (IANA)</span><input name="zone" required'+attr("value",d.zone||localZone)+' placeholder="America/Moncton"></label></div><p class="small section">Both daily emails are off until you enable them. They include only already-synchronized timed items. The evening summary can include retained overdue items from the past seven days. Local-only tasks and journal entries are never uploaded or included. Sends use your existing email recipient and quota; times are approximate.</p><div class="actions"><button type="submit" class="btn primary">Save email preferences</button></div></form><div class="small section">Last agenda: '+e(cloud?.digestStatus?.agenda||"Not sent")+' · Last summary: '+e(cloud?.digestStatus?.summary||"Not sent")+'</div>')
+}
+async function saveDigest(v){
+ if(!cfg||busy||!advanced){say("Connect and refresh your upgraded reminder service first.");return}
+ if((v.agenda==="yes"||v.summary==="yes")&&!confirm("Enable daily emails containing titles and times of items already synchronized with your existing reminder service? No journal entries or local-only tasks will be sent."))return;
+ busy=true;
+ try{const res=await api("digestSettings",{settings:{agenda:v.agenda==="yes",summary:v.summary==="yes",agendaTime:v.agendaTime,summaryTime:v.summaryTime,zone:String(v.zone||"").trim()}});if(cloud)cloud.digestSettings=res.settings;message="Daily email preferences saved.";say(message)}catch(err){message=err.message;say(message)}finally{busy=false;render()}
+}
 function setup(){
  const status=verified?"Connected and verified":cfg?"Connection saved — not yet verified":"Not connected";
  return '<div class="section">'+
@@ -156,7 +170,7 @@ function setup(){
  (message?'<div class="notice section" role="status">'+e(message)+'</div>':"")+
  '<div class="actions">'+(cfg?btn("Send test email","gas-test","","primary")+btn("Sync existing timed items","gas-sync-all")+btn("Retry pending changes ("+queue().length+")","gas-retry"):"")+'</div><div class="actions"><a class="btn primary" href="https://script.google.com/home/projects/create" target="_blank" rel="noopener noreferrer">Create Apps Script project</a>'+btn("Copy complete script","gas-copy-code")+'<a class="btn" href="./reminder-service.txt" target="_blank" rel="noopener noreferrer">View script code</a></div>')+'</div>'+
  section(panel("Pending changes",queue().length?'<p>'+queue().length+' operation(s) are waiting for server acknowledgement.</p><div class="stack">'+queue().map(op=>'<div class="row between"><span>'+e(op.kind==="cancel"?"Cancel reminder":op.title||"Schedule reminder")+'</span>'+pill("Pending","warn")+'</div>').join("")+'</div>':empty("No pending synchronization changes.")))+
- section(cfg?cloudPanel():panel("Cloud schedule",empty("Connect the service first.")))
+ section(cfg?cloudPanel():panel("Cloud schedule",empty("Connect the service first.")))+section(digestPanel())
 }
 async function action(a,b){
  if(!a.startsWith("gas-"))return false;
@@ -191,5 +205,5 @@ function start(){
  // cloud appointments or imply that a local clear has cancelled scheduled emails.
  document.addEventListener("click",ev=>{let b=ev.target.closest?.('[data-act="clear"]');if(b&&(cfg||S.data.tasks.some(r=>r.reminderRevision)||queue().length)&&!confirm("Clearing local planner data does not cancel emails already scheduled in Google. Pending changes may be lost. Continue with local clearing?")){ev.preventDefault();ev.stopImmediatePropagation()}},true)
 }
-return {setup,appointment,eventStatus,onSaved,onDelete,onOccurrence,connect,action,start,get connected(){return !!cfg},get verified(){return verified},get pending(){return queue().length}};
+return {setup,appointment,eventStatus,onSaved,onDelete,onOccurrence,connect,saveDigest,action,start,get connected(){return !!cfg},get verified(){return verified},get pending(){return queue().length}};
 })();

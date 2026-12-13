@@ -1,6 +1,6 @@
-// Index Reminder Service v4 - Gmail API and recurring tasks
+// Index Reminder Service v5 - Snooze, optional daily emails, Gmail API and recurring tasks
 // UPGRADING? Add the Gmail API under Services (+) in Apps Script, replace Code.gs, and save.
-// Run authorizeGmailReminderService once (sends one test email), then deploy a NEW VERSION of the existing web app.
+// Existing authorized Gmail API users: save and deploy a NEW VERSION of the existing web app. No reinstall or additional authorization is normally needed.
 // Do NOT rerun installation: stored recipient, key and trigger are retained.
 // Paste this entire file into Code.gs in a NEW personal Google Apps Script project.
 // Add Gmail API under Services (+), then run installReminderService once, authorize, and deploy a Web app:
@@ -112,6 +112,7 @@ function completionPage_(title,body) {
 }
 function doGet(e) {
   const q=e&&e.parameter||{};
+  if(q.snooze==='1')return snoozePage_(q);
   if(!q.finish)return result_({service:'personal-planner-reminders',version:2,offsets:OFFSETS,completion:true,customReminders:true,recurrence:true,note:'Authenticated POST required.'});
   const p=PropertiesService.getScriptProperties(),r=completionRecord_(p,q);
   if(!r)return completionPage_('Link no longer valid','<p>This appointment was changed, cancelled, expired, or the link is invalid. Open the planner to review it.</p>');
@@ -126,7 +127,7 @@ function completePost_(q) {
     const r=completionRecord_(p,q);
     if(!r)return completionPage_('Link no longer valid','<p>The appointment was changed, cancelled, expired, or the link is invalid.</p>');
     if(!r.completedAt){
-      r.completedAt=Date.now();r.changed=r.completedAt;
+      r.completedAt=Date.now();r.changed=r.completedAt;delete r.snoozeAt;
       migrateStates_(r,r.completedAt);
       r.minutes.forEach(m=>{if(r.states[String(m)]==='pending')r.states[String(m)]='stopped'});
       p.setProperty(PREFIX+r.id,JSON.stringify(r));
@@ -158,7 +159,7 @@ function cleanup_(p, now) {
 function validId_(id) { return typeof id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(id); }
 function publicEvent_(r) {
   migrateStates_(r,Date.now());
-  return {id:r.id,title:r.title,startAt:new Date(r.start).toISOString(),zone:r.zone,revision:r.revision,completed:!!r.completedAt,skipped:!!r.skippedAt,seriesId:r.seriesId||null,date:r.date||null,
+  return {id:r.id,title:r.title,startAt:new Date(r.start).toISOString(),zone:r.zone,revision:r.revision,completed:!!r.completedAt,skipped:!!r.skippedAt,seriesId:r.seriesId||null,date:r.date||null,snoozeAt:r.snoozeAt?new Date(r.snoozeAt).toISOString():null,
     reminders:r.minutes.map(m=>({minutes:m,hours:m/60,at:new Date(r.start-m*60000).toISOString(),state:r.states[String(m)]||'pending'}))};
 }
 function sync_(p, op, now) {
@@ -194,6 +195,7 @@ function sync_(p, op, now) {
 }
 function doPost(e) {
   if(e&&e.parameter&&e.parameter.intent==='complete')return completePost_(e.parameter);
+  if(e&&e.parameter&&e.parameter.intent==='snooze')return snoozePost_(e.parameter);
   let request;
   try {
     const body=e&&e.postData&&e.postData.contents;
@@ -207,10 +209,15 @@ function doPost(e) {
   try {
     const now=Date.now(),owner=p.getProperty('owner');
     if(!owner)throw Error('Run installReminderService in the script editor.');
-    if(request.action==='ping') return result_({ok:true,service:'personal-planner-reminders',version:2,offsets:OFFSETS,completion:true,customReminders:true,recurrence:true,installed:!!p.getProperty('installed'),lastRun:p.getProperty('lastRun')||null});
+    if(request.action==='ping') return result_({ok:true,service:'personal-planner-reminders',version:2,offsets:OFFSETS,completion:true,customReminders:true,recurrence:true,advancedReminders:true,installed:!!p.getProperty('installed'),lastRun:p.getProperty('lastRun')||null});
     if(request.action==='list') {
       cleanup_(p,now);
-      return result_({ok:true,offsets:OFFSETS,completion:true,events:readSeries_(p).filter(r=>!r.cancelled).map(publicSeries_).concat(readEvents_(p).filter(r=>!r.cancelled).sort((a,b)=>a.start-b.start).map(publicEvent_)),lastRun:p.getProperty('lastRun')||null,quota:remainingGmailBudget_(p,now),quotaKind:'plannerEstimate'});
+      return result_({ok:true,offsets:OFFSETS,completion:true,events:readSeries_(p).filter(r=>!r.cancelled).map(publicSeries_).concat(readEvents_(p).filter(r=>!r.cancelled).sort((a,b)=>a.start-b.start).map(publicEvent_)),lastRun:p.getProperty('lastRun')||null,quota:remainingGmailBudget_(p,now),quotaKind:'plannerEstimate',advancedReminders:true,digestSettings:digestSettings_(p),digestStatus:digestStatus_(p)});
+    }
+    if(request.action==='digestSettings') {
+      const settings=validateDigest_(request.settings);
+      p.setProperty('digestSettingsV1',JSON.stringify(settings));
+      return result_({ok:true,settings:settings});
     }
     if(request.action==='test') {
       if(remainingGmailBudget_(p,now)<1)throw Error('Planner email budget exhausted. Try again after a previous send is more than 24 hours old.');
@@ -244,6 +251,17 @@ function sendDueReminders() {
     outer:for(const r of records){
       if(r.seriesId&&r.revision!==byId[r.seriesId].revision)continue;
       const key=PREFIX+r.id,needsMigration=!Array.isArray(r.minutes);migrateStates_(r,now);if(needsMigration)p.setProperty(key,JSON.stringify(r));
+      if(r.snoozeAt&&now>=r.snoozeAt){
+        if(now>r.start+2*3600000){delete r.snoozeAt;p.setProperty(key,JSON.stringify(r))}
+        else if(remaining>0){
+          try{
+            const at=Utilities.formatDate(new Date(r.start),r.zone,'EEE, MMM d, yyyy h:mm a z');
+            const source='s'+String(r.snoozeCount||1);
+            sendPrettyEmail_(owner,'Scheduled update','Snoozed reminder: '+r.title+'\nScheduled start: '+at,r.title,at,0,completionUrl_(r,p),r.minutes,snoozeUrl_(r,p,source),true);
+            remaining--;delete r.snoozeAt;p.setProperty(key,JSON.stringify(r));
+          }catch(err){console.error('Snoozed reminder delivery failed.');if(/429|rate.?limit|quota|too many|daily.?limit|budget exhausted/i.test(String(err&&err.message||err)))break outer;}
+        }
+      }
       const due=r.minutes.filter(m=>r.states[String(m)]==='pending'&&r.start-m*60000<=now);
       if(!due.length)continue;
       if(now>r.start+GRACE){due.forEach(m=>r.states[String(m)]='missed');p.setProperty(key,JSON.stringify(r));continue}
@@ -257,7 +275,7 @@ function sendDueReminders() {
         const subject='Scheduled update';
         const body='Task or appointment: '+r.title+'\nScheduled start: '+at+'\nReminder: '+label+'\n\nSent by Index.';
         try{
-          sendPrettyEmail_(owner,subject,body,r.title,at,m===0?0:m/60,completionUrl_(r,p),r.minutes);
+          sendPrettyEmail_(owner,subject,body,r.title,at,m===0?0:m/60,completionUrl_(r,p),r.minutes,snoozeUrl_(r,p,'m'+m),false);
           remaining--;r.states[String(m)]='sent';p.setProperty(key,JSON.stringify(r));
         }catch(err){console.error('Reminder send failed; pending reminders may retry.');
           if(/429|rate.?limit|quota|too many|daily.?limit|budget exhausted/i.test(String(err&&err.message||err)))break outer;
@@ -265,18 +283,19 @@ function sendDueReminders() {
         }
       }
     }
+    sendDailyDigests_(p,owner,now);
   }finally{lock.releaseLock()}
 }
-function sendPrettyEmail_(owner,subject,body,title,at,hours,finishUrl,minutes){
+function sendPrettyEmail_(owner,subject,body,title,at,hours,finishUrl,minutes,snoozeUrl,snoozed){
   const test=!finishUrl,colors={24:'#5145cd',12:'#2563a6',4:'#a75a06',2:'#b84234',1:'#b91c1c'};
   const accent=test?'#047857':colors[hours]||'#6941c6';
   const banner='https://images.unsplash.com/photo-1743385779534-f53c018c21f5?w=1200&h=380&fit=crop&auto=format&q=80';
   const chosen=minutes||PlannerRepeat.DEFAULT;
-  const row='<td><div style="font-size:13px;line-height:1.7;color:#554c68;background:#eee9fa;border-radius:8px;padding:12px"><strong>Selected reminder times</strong><br>'+chosen.map(m=>'<span style="display:inline-block;margin:3px;padding:5px 8px;border-radius:5px;background:'+(m===Math.round(hours*60)&&!test?accent:'#fff')+';color:'+(m===Math.round(hours*60)&&!test?'#fff':'#51446d')+'">'+esc_(PlannerRepeat.label(m))+'</span>').join('')+'</div></td>';
+  const row='<td><div style="font-size:13px;line-height:1.7;color:#554c68;background:#eee9fa;border-radius:8px;padding:12px"><strong>Selected reminder times</strong><br>'+chosen.map(m=>'<span style="display:inline-block;margin:3px;padding:5px 8px;border-radius:5px;background:'+(m===Math.round(hours*60)&&!test&&!snoozed?accent:'#fff')+';color:'+(m===Math.round(hours*60)&&!test&&!snoozed?'#fff':'#51446d')+'">'+esc_(PlannerRepeat.label(m))+'</span>').join('')+'</div></td>';
   const preheader='You have a new update. Open to view details.';
   const preview='<div style="display:none!important;max-height:0;max-width:0;overflow:hidden;opacity:0;color:transparent;font-size:1px;line-height:1px;mso-hide:all" aria-hidden="true">'+preheader+('&zwnj;&nbsp;'.repeat(100))+'</div>';
-  const html=preview+'<div style="background:#efedf5;padding:22px 8px;font-family:Arial,sans-serif;color:#272044"><table role="presentation" width="100%" style="max-width:600px;margin:auto;background:white;border-radius:16px;overflow:hidden;border-spacing:0"><tr><td style="background:#201744;padding:30px"><div style="color:#c4b5fd;font-size:11px;font-weight:bold;letter-spacing:3px">INDEX</div><h1 style="color:white;font-size:28px;line-height:1.3;margin:14px 0">Scheduled update</h1><p style="color:#ddd6fe;margin:0">You have a new update. Open to view details.</p></td></tr><tr><td><img src="'+banner+'" width="600" alt="" style="width:100%;height:auto;display:block"></td></tr><tr><td style="padding:25px;background:#f5f3ff"><span style="display:inline-block;background:'+accent+';color:white;border-radius:6px;padding:9px 13px;font-size:11px;font-weight:bold">'+(test?'CONNECTION SUCCESSFUL':PlannerRepeat.label(Math.round(hours*60)).toUpperCase())+'</span><h2 style="font-size:24px;margin:20px 0">'+esc_(title)+'</h2><div style="background:white;border:1px solid #ddd6fe;border-left:5px solid '+accent+';border-radius:10px;padding:20px"><div style="font-size:11px;color:#766891;font-weight:bold;letter-spacing:1px">'+(test?'SYSTEM STATUS':'APPOINTMENT DATE AND TIME')+'</div><div style="font-size:19px;line-height:1.5;font-weight:bold;margin-top:9px">'+esc_(at)+'</div></div><p style="font-size:14px;line-height:1.7;color:#554c68">'+(test?'Your synchronized tasks use the reminder times you choose.':'This is your scheduled reminder. If you have already completed this appointment, you can stop the remaining reminders using the button below.')+'</p><table role="presentation" width="100%"><tr>'+row+'</tr></table>'+(finishUrl?'<div style="text-align:center;margin:23px 0 10px"><a href="'+esc_(finishUrl)+'" style="display:inline-block;background:#047857;color:white;text-decoration:none;border-radius:9px;padding:14px 22px;font-size:15px;font-weight:bold">Mark appointment completed</a><p style="color:#655c78;font-size:12px;line-height:1.5">Opens a confirmation page. Only this appointment will be affected. Keep this private link to yourself.</p></div>':'')+'<div style="text-align:center;margin:20px 0"><a href="https://dc-claims-tools.github.io/Watch-History/studio/" style="display:inline-block;background:#6941c6;color:white;padding:13px 22px;border-radius:9px;text-decoration:none;font-weight:bold">Open dashboard</a></div></td></tr><tr><td style="background:#201744;padding:20px;color:#c4b5fd;text-align:center;font-size:11px">INDEX<br>Private update.</td></tr></table></div>';
-  sendViaGmailApi_(owner,'Scheduled update',preheader+'\n\n'+body+(finishUrl?'\n\nMark this appointment completed (confirmation required): '+finishUrl:''),html);
+  const html=preview+'<div style="background:#efedf5;padding:22px 8px;font-family:Arial,sans-serif;color:#272044"><table role="presentation" width="100%" style="max-width:600px;margin:auto;background:white;border-radius:16px;overflow:hidden;border-spacing:0"><tr><td style="background:#201744;padding:30px"><div style="color:#c4b5fd;font-size:11px;font-weight:bold;letter-spacing:3px">INDEX</div><h1 style="color:white;font-size:28px;line-height:1.3;margin:14px 0">Scheduled update</h1><p style="color:#ddd6fe;margin:0">You have a new update. Open to view details.</p></td></tr><tr><td><img src="'+banner+'" width="600" alt="" style="width:100%;height:auto;display:block"></td></tr><tr><td style="padding:25px;background:#f5f3ff"><span style="display:inline-block;background:'+accent+';color:white;border-radius:6px;padding:9px 13px;font-size:11px;font-weight:bold">'+(test?'CONNECTION SUCCESSFUL':snoozed?'SNOOZED REMINDER':PlannerRepeat.label(Math.round(hours*60)).toUpperCase())+'</span><h2 style="font-size:24px;margin:20px 0">'+esc_(title)+'</h2><div style="background:white;border:1px solid #ddd6fe;border-left:5px solid '+accent+';border-radius:10px;padding:20px"><div style="font-size:11px;color:#766891;font-weight:bold;letter-spacing:1px">'+(test?'SYSTEM STATUS':'APPOINTMENT DATE AND TIME')+'</div><div style="font-size:19px;line-height:1.5;font-weight:bold;margin-top:9px">'+esc_(at)+'</div></div><p style="font-size:14px;line-height:1.7;color:#554c68">'+(test?'Your synchronized tasks use the reminder times you choose.':'This is your scheduled reminder. If you have already completed this appointment, you can stop the remaining reminders using the button below.')+'</p><table role="presentation" width="100%"><tr>'+row+'</tr></table>'+(finishUrl?'<div style="text-align:center;margin:23px 0 10px"><a href="'+esc_(finishUrl)+'" style="display:inline-block;background:#047857;color:white;text-decoration:none;border-radius:9px;padding:14px 22px;font-size:15px;font-weight:bold">Mark appointment completed</a><p style="color:#655c78;font-size:12px;line-height:1.5">Opens a confirmation page. Only this appointment will be affected. Keep this private link to yourself.</p></div>':'')+(snoozeUrl?'<div style="text-align:center;margin:14px 0"><a href="'+esc_(snoozeUrl)+'" style="display:inline-block;background:#d9ccff;color:#33265a;padding:13px 22px;border-radius:9px;text-decoration:none;font-weight:bold">Snooze reminder</a><p style="color:#655c78;font-size:12px">Choose 15, 30 or 60 minutes on the confirmation page. Other scheduled emails stay unchanged.</p></div>':'')+'<div style="text-align:center;margin:20px 0"><a href="https://dc-claims-tools.github.io/Watch-History/studio/" style="display:inline-block;background:#6941c6;color:white;padding:13px 22px;border-radius:9px;text-decoration:none;font-weight:bold">Open dashboard</a></div></td></tr><tr><td style="background:#201744;padding:20px;color:#c4b5fd;text-align:center;font-size:11px">INDEX<br>Private update.</td></tr></table></div>';
+  sendViaGmailApi_(owner,'Scheduled update',preheader+'\n\n'+body+(finishUrl?'\n\nMark this appointment completed (confirmation required): '+finishUrl:'')+(snoozeUrl?'\n\nSnooze reminder (confirmation required): '+snoozeUrl:''),html);
 }
 
  
@@ -402,7 +421,7 @@ function syncOccurrence_(p,op,now){
   if(old&&(old.occOpId===op.opId||Number(old.occRevision||0)>=op.revision))return {id:op.id,opId:op.opId,state:old.occOpId===op.opId?'scheduled':'conflict',event:publicEvent_(old)};
   const r=instance_(master,op.date,old,now);if(!r)throw Error('This occurrence has an ambiguous or nonexistent local time.');
   if(r.start<now-7*DAY||r.start>now+30*DAY)throw Error('Cloud occurrence actions support dates from seven days ago to 30 days ahead.');
-  r.occOpId=op.opId;r.occRevision=op.revision;
+  r.occOpId=op.opId;r.occRevision=op.revision;delete r.snoozeAt;
   if(op.occurrenceState==='reopen'){r.completedAt=0;r.skippedAt=0;r.minutes.forEach(m=>{const prev=old&&old.states[String(m)];r.states[String(m)]=prev==='sent'?'sent':r.start-m*60000<now?'skipped':'pending'})}
   else{r.completedAt=op.occurrenceState==='done'?now:0;r.skippedAt=op.occurrenceState==='skip'?now:0;r.minutes.forEach(m=>{if(r.states[String(m)]!=='sent')r.states[String(m)]='stopped'})}
   p.setProperty(key,JSON.stringify(r));
@@ -421,5 +440,87 @@ function materializeDue_(p,masters,now){
       const r=instance_(m,d,null,now);if(!r||r.start+GRACE<now||!r.minutes.some(x=>r.states[String(x)]==='pending'&&r.start-x*60000<=now))continue;
       p.setProperty(PREFIX+r.id,JSON.stringify(r));
     }
+  }
+}
+
+/* Optional email controls. No additional service or permission scope is required. */
+function snoozeSig_(r,p,source){
+  return Utilities.computeHmacSha256Signature('snooze-v1|'+r.id+'|'+r.revision+'|'+r.start+'|'+source,p.getProperty('keyHash')).map(b=>('0'+(b&255).toString(16)).slice(-2)).join('');
+}
+function snoozeUrl_(r,p,source){
+  return ScriptApp.getService().getUrl()+'?snooze=1&finish='+encodeURIComponent(r.id)+'&rev='+r.revision+'&source='+encodeURIComponent(source)+'&ssig='+snoozeSig_(r,p,source);
+}
+function snoozeRecord_(p,q,now){
+  if(!validId_(q.finish)||!/^\d+$/.test(String(q.rev||''))||!/^(?:m\d{1,5}|s[1-3])$/.test(String(q.source||''))||!/^[a-f0-9]{64}$/.test(String(q.ssig||'')))return null;
+  const raw=p.getProperty(PREFIX+q.finish);if(!raw)return null;
+  const r=JSON.parse(raw);
+  if(r.cancelled||r.completedAt||r.skippedAt||String(r.revision)!==String(q.rev)||now+15*60000>r.start+2*3600000||!p.getProperty('keyHash')||!same_(snoozeSig_(r,p,q.source),q.ssig))return null;
+  if(r.seriesId){const master=p.getProperty(SERIES_PREFIX+r.seriesId),m=master?JSON.parse(master):null;if(!m||m.cancelled||m.paused||m.revision!==r.revision)return null}
+  migrateStates_(r,now);
+  if(q.source[0]==='m'&&r.states[q.source.slice(1)]!=='sent')return null;
+  if(q.source[0]==='s'&&(Number(q.source.slice(1))!==Number(r.snoozeCount||0)||r.snoozeAt))return null;
+  if((r.snoozeUsed||[]).includes(q.source)||Number(r.snoozeCount||0)>=3||r.snoozeAt)return null;
+  return r;
+}
+function snoozePage_(q){
+  const p=PropertiesService.getScriptProperties(),r=snoozeRecord_(p,q,Date.now());
+  if(!r)return completionPage_('Snooze unavailable','<p>This link has already been used, a snooze is pending, the appointment is closed or changed, or the snooze limit has been reached.</p>');
+  return completionPage_('Snooze this reminder?','<p><strong>'+esc_(r.title)+'</strong></p><p>Choose a time for one additional reminder. Your regular scheduled reminders will stay unchanged. Completing this item stops all future emails. A maximum of three snoozes per occurrence is allowed.</p><form method="post" action="'+esc_(ScriptApp.getService().getUrl())+'" target="_top"><input type="hidden" name="intent" value="snooze">'+['finish','rev','source','ssig'].map(k=>'<input type="hidden" name="'+k+'" value="'+esc_(q[k])+'">').join('')+'<p><select name="delay" style="padding:12px;font-size:16px"><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option></select></p><button type="submit" style="background:#6941c6;color:white;border:0;padding:14px 22px;border-radius:9px;font-weight:bold;font-size:16px;cursor:pointer">Confirm snooze</button></form>');
+}
+function snoozePost_(q){
+  const p=PropertiesService.getScriptProperties(),lock=LockService.getScriptLock();
+  if(!lock.tryLock(15000))return completionPage_('Please retry','<p>The service is busy. Open the email link again.</p>');
+  try{
+    const now=Date.now(),r=snoozeRecord_(p,q,now),delay=Number(q.delay);
+    if(!r||![15,30,60].includes(delay)||now+delay*60000>r.start+2*3600000)return completionPage_('Snooze unavailable','<p>The link is invalid or expired, or this delay is too late. No reminder was changed.</p>');
+    r.snoozeAt=now+delay*60000;r.snoozeCount=Number(r.snoozeCount||0)+1;r.snoozeUsed=(r.snoozeUsed||[]).concat(q.source);
+    p.setProperty(PREFIX+r.id,JSON.stringify(r));
+    return completionPage_('Reminder snoozed','<p>An additional email is scheduled in '+delay+' minutes. Your original reminder schedule remains active. Timing is approximate.</p>');
+  }finally{lock.releaseLock()}
+}
+function digestSettings_(p){
+  try{return JSON.parse(p.getProperty('digestSettingsV1')||'null')||{agenda:false,summary:false,agendaTime:'07:00',summaryTime:'20:00',zone:''}}catch(_){return {agenda:false,summary:false,agendaTime:'07:00',summaryTime:'20:00',zone:''}}
+}
+function digestStatus_(p){try{return JSON.parse(p.getProperty('digestStatusV1')||'{}')}catch(_){return {}}}
+function validateDigest_(s){
+  if(!s||typeof s.agenda!=='boolean'||typeof s.summary!=='boolean'||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(s.agendaTime||''))||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(s.summaryTime||''))||!/^[A-Za-z0-9_+\/-]{1,80}$/.test(String(s.zone||'')))throw Error('Choose valid daily email times and time zone.');
+  Utilities.formatDate(new Date(),s.zone,'HH:mm');
+  return {agenda:s.agenda,summary:s.summary,agendaTime:s.agendaTime,summaryTime:s.summaryTime,zone:s.zone};
+}
+function digestRows_(p,now,zone,date,summary){
+  const masters=readSeries_(p).filter(r=>!r.cancelled&&!r.paused),byId={};
+  masters.forEach(m=>byId[m.id]=m);
+  const existing=readEvents_(p),records=new Map(existing.filter(r=>!r.seriesId||byId[r.seriesId]?.revision===r.revision).map(r=>[r.id,r]));
+  for(const m of masters){
+    const localDate=Utilities.formatDate(new Date(now),m.zone,'yyyy-MM-dd');
+    for(let i=-2;i<=2;i++){
+      const d=PlannerRepeat.add(localDate,i);
+      if(!PlannerRepeat.occurs(m.rule,m.date,d))continue;
+      const id=PlannerRepeat.id(m.id,d);
+      if(records.has(id))continue;
+      const raw=existing.find(x=>x.id===id);
+      if(raw&&(raw.completedAt||raw.skippedAt))continue;
+      const inst=instance_(m,d,null,now);
+      if(inst)records.set(id,inst);
+    }
+  }
+  return [...records.values()].filter(r=>{
+    if(r.cancelled||r.completedAt||r.skippedAt)return false;
+    const d=Utilities.formatDate(new Date(r.start),zone,'yyyy-MM-dd');
+    return summary?d===date||d<date&&r.start>=now-7*DAY:d===date;
+  }).sort((a,b)=>a.start-b.start);
+}
+function sendDailyDigests_(p,owner,now){
+  const settings=digestSettings_(p);
+  if(!settings.agenda&&!settings.summary)return;
+  const day=Utilities.formatDate(new Date(now),settings.zone,'yyyy-MM-dd'),clock=Utilities.formatDate(new Date(now),settings.zone,'HH:mm'),status=digestStatus_(p);
+  for(const type of ['agenda','summary']){
+    if(!settings[type]||clock<settings[type+'Time']||status[type]===day||remainingGmailBudget_(p,now)<1)continue;
+    const rows=digestRows_(p,now,settings.zone,day,type==='summary'),title=type==='agenda'?'Today’s agenda':'Unfinished items';
+    const labels=rows.slice(0,100).map(r=>({title:r.title,at:Utilities.formatDate(new Date(r.start),settings.zone,'EEE, MMM d, h:mm a z')}));
+    const note='Only tasks and appointments already synchronized for email reminders are included. Journal entries, private notes and local-only items are not included.';
+    const plain=title+'\n'+day+'\n\n'+(labels.length?labels.map(x=>x.at+' — '+x.title).join('\n'):'Nothing to list.')+(rows.length>100?'\nAdditional items: '+(rows.length-100):'')+'\n\n'+note;
+    const html='<div style="background:#efedf5;padding:24px 10px;font-family:Arial,sans-serif;color:#272044"><div style="max-width:600px;margin:auto;background:white;border-radius:16px;overflow:hidden"><div style="background:#201744;color:white;padding:26px"><p style="font-size:11px;letter-spacing:3px;color:#c4b5fd">INDEX</p><h1 style="font-size:27px">'+esc_(title)+'</h1><p>'+esc_(day)+'</p></div><div style="padding:24px"><p style="font-size:16px;font-weight:bold">'+rows.length+' synchronized item'+(rows.length===1?'':'s')+'</p>'+(labels.length?labels.map(x=>'<div style="padding:12px;border:1px solid #e4def5;border-left:4px solid #6941c6;margin:8px 0;border-radius:7px"><strong>'+esc_(x.title)+'</strong><br><span style="font-size:12px;color:#655c78">'+esc_(x.at)+'</span></div>').join(''):'<p>Nothing to list.</p>')+(rows.length>100?'<p>Additional items: '+(rows.length-100)+'</p>':'')+'<p style="font-size:12px;color:#655c78">'+esc_(note)+'</p></div></div></div>';
+    try{sendViaGmailApi_(owner,'Scheduled update',plain,html);status[type]=day;p.setProperty('digestStatusV1',JSON.stringify(status))}catch(err){console.error('Daily email failed. Will retry during the same day.');break}
   }
 }
