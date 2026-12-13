@@ -1,7 +1,7 @@
 
 (()=>{
 "use strict";
-const R=window.PlannerReminders;
+const R=window.PlannerReminders,Q=window.PlannerRepeat;
 const S=window.Studio,{apps,base,$,e,n,fmt,today,day,addDay,attr,btn,pill,metric,panel,empty,grid,section,tabs,field,table,say,save,render}=S;
 const defaultZone=()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||"America/Moncton"}catch(err){return "America/Moncton"}};
 const ui={month:today().slice(0,7),selected:today(),editing:"",search:"",filter:"All",draft:null};
@@ -11,7 +11,17 @@ const statuses=["Planned","In progress","Done"];
 const types=["Task","Appointment"];
 const zones=()=>[...new Set([defaultZone(),"America/Moncton","America/Toronto","America/Winnipeg","America/Edmonton","America/Vancouver","America/St_Johns","America/Halifax","America/New_York","Europe/London","Asia/Dubai","Asia/Kolkata","UTC"])];
 const data=()=>S.data.tasks;
-const lookup=id=>data().find(r=>r.id===id);
+const masterFor=id=>data().find(r=>r.id===id&&r.recurrence);
+const lookup=id=>{const r=data().find(x=>x.id===id);if(r)return r;const m=String(id||"").match(/^(.*)_(\d{4})(\d{2})(\d{2})$/);if(!m)return null;const p=masterFor(m[1]),date=m[2]+"-"+m[3]+"-"+m[4];return p&&Q.occurs(p.recurrence,p.date,date)?occurrence(p,date):null};
+function occurrence(p,date){
+ const id=Q.id(p.id,date),state=p.occurrenceStates?.[date],remote=p.occurrenceRemote?.[date],status=state==="done"?"Done":state==="skip"?"Skipped":"Planned";
+ let startAt="";try{startAt=localToUtc(date,p.time,p.zone)}catch(err){}
+ return {...p,id,seriesId:p.id,date,startAt,status,recurrence:null,seriesRule:p.recurrence,reminderStatus:remote?.completed?"completed":remote?.skipped?"cancelled":p.reminderStatus,reminderEvent:remote||null,reminderError:p.reminderError,occurrenceStates:undefined,occurrenceRemote:undefined};
+}
+function forDate(date){return data().flatMap(r=>r.recurrence?(!r.paused&&Q.occurs(r.recurrence,r.date,date)?[occurrence(r,date)]:[]):r.date===date?[r]:[])}
+function nextOccurrences(){const out=[];for(let i=0;i<=60;i++){const d=Q.add(today(),i);data().forEach(r=>{if(r.recurrence&&!r.paused&&Q.occurs(r.recurrence,r.date,d))out.push(occurrence(r,d))})}return out}
+const reminderMinutes=r=>{try{return Q.minutes(r.reminderMinutes)}catch(err){return Q.DEFAULT.slice()}};
+const closed=r=>r.status==="Done"||r.status==="Skipped";
 const validDay=s=>{if(!/^\d{4}-\d{2}-\d{2}$/.test(String(s)))return false;let d=new Date(s+"T00:00:00Z");return Number.isFinite(+d)&&d.toISOString().slice(0,10)===s};
 const parts=(date,zone)=>Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).formatToParts(date).filter(p=>p.type!=="literal").map(p=>[p.type,p.value]));
 function localToUtc(date,time,zone){
@@ -31,7 +41,7 @@ const dateLong=s=>validDay(s)?new Date(s+"T12:00:00").toLocaleDateString("en-CA"
 const formatAt=(ms,zone,withDate=false)=>{try{return new Intl.DateTimeFormat("en-CA",{timeZone:zone,hour:"numeric",minute:"2-digit",hour12:true,...(withDate?{weekday:"short",month:"short",day:"numeric"}:{})}).format(new Date(ms)).replace(/\ba\.m\./gi,"AM").replace(/\bp\.m\./gi,"PM")}catch(err){return "—"}};
 function timeText(r){let t=epoch(r);return Number.isFinite(t)?formatAt(t,r.zone||defaultZone()):isTimed(r)?r.time:"All day"}
 function rangeText(r){let t=epoch(r);if(!Number.isFinite(t))return timeText(r);let z=r.zone||defaultZone();return formatAt(t,z)+" – "+formatAt(t+duration(r)*60000,z,true)}
-function reminderTimes(r){let t=epoch(r);if(!Number.isFinite(t))return [];return [24,12,4,2,1].map(hours=>({hours,at:t-hours*3600000}))}
+function reminderTimes(r){let t=epoch(r);if(!Number.isFinite(t))return [];return reminderMinutes(r).map(minutes=>({minutes,hours:minutes/60,at:t-minutes*60000}))}
 function calendarUrl(r){
  let t=epoch(r);if(!Number.isFinite(t))throw Error("Add a valid start time before creating a calendar event.");
  const z=r.zone||defaultZone(),utc=ms=>new Date(ms).toISOString().replace(/[-:]/g,"").replace(/\.\d{3}Z$/,"Z");
@@ -42,33 +52,69 @@ function calendarUrl(r){
 }
 const slot=r=>String(r.date||"9999-99-99")+"T"+(r.time||"23:59");
 const sorted=rs=>[...rs].sort((a,b)=>slot(a).localeCompare(slot(b))||String(a.title).localeCompare(String(b.title)));
-const upcoming=()=>sorted(data().filter(r=>r.status!=="Done"&&validDay(r.date)&&(isTimed(r)?epoch(r)>=Date.now():r.date>=today())));
+const upcoming=()=>sorted(data().filter(r=>!r.recurrence).concat(nextOccurrences()).filter(r=>!closed(r)&&validDay(r.date)&&(isTimed(r)?epoch(r)>=Date.now():r.date>=today())));
 function monthShift(month,offset){let d=new Date(month+"-01T12:00:00");d.setMonth(d.getMonth()+offset);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")}
-function overdue(r){return r.status!=="Done"&&validDay(r.date)&&(isTimed(r)?Number.isFinite(epoch(r))&&epoch(r)<Date.now():r.date<today())}
+function overdue(r){return !r.recurrence&&!closed(r)&&validDay(r.date)&&(isTimed(r)?Number.isFinite(epoch(r))&&epoch(r)<Date.now():r.date<today())}
 function info(r){
  const timing=isTimed(r)?'<span class="life-time">'+e(timeText(r))+'</span>':'';
- return '<div class="life-event '+(r.status==="Done"?"done":"")+'"><button type="button" class="life-event-main" data-act="life-edit"'+attr("data-id",r.id)+'>'+timing+'<span>'+e(r.title)+'</span></button></div>'
+ return '<div class="life-event '+(closed(r)?"done":"")+'"><button type="button" class="life-event-main" data-act="life-edit"'+attr("data-id",r.id)+'>'+timing+'<span>'+e(r.title)+'</span></button></div>'
 }
 const dayBtn=(s,label,cls)=>'<button type="button" class="life-date '+cls+'" data-act="life-day"'+attr("data-date",s)+' aria-pressed="'+(s===ui.selected)+'">'+e(label)+'</button>';
 function week(){
- return '<div class="life-week">'+Array.from({length:7},(_,i)=>{let s=addDay(today(),i),date=new Date(s+"T12:00:00");return '<div class="life-day '+(s===today()?"today":"")+'"><div class="row between"><span class="small">'+e(date.toLocaleDateString("en-CA",{weekday:"short"}))+'</span>'+dayBtn(s,date.getDate(),"")+'</div>'+sorted(data().filter(r=>r.date===s)).map(info).join("")+'</div>'}).join("")+'</div>'
+ return '<div class="life-week">'+Array.from({length:7},(_,i)=>{let s=addDay(today(),i),date=new Date(s+"T12:00:00");return '<div class="life-day '+(s===today()?"today":"")+'"><div class="row between"><span class="small">'+e(date.toLocaleDateString("en-CA",{weekday:"short"}))+'</span>'+dayBtn(s,date.getDate(),"")+'</div>'+sorted(forDate(s)).map(info).join("")+'</div>'}).join("")+'</div>'
 }
 function monthGrid(){
  const start=ui.month+"-01",offset=new Date(start+"T12:00:00").getDay(),first=addDay(start,-offset),heading=new Date(start+"T12:00:00").toLocaleDateString("en-CA",{month:"long",year:"numeric"});
- return '<div class="row between life-cal-head"><h2>'+e(heading)+'</h2><div class="row">'+btn("Previous","life-prev")+btn("Today","life-today")+btn("Next","life-next")+'</div></div><div class="life-month">'+["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].map(s=>'<div class="life-weekday">'+s+'</div>').join("")+Array.from({length:42},(_,i)=>{let s=addDay(first,i),same=s.slice(0,7)===ui.month,rs=sorted(data().filter(r=>r.date===s));return '<div class="life-day '+(same?"":"outside ")+(s===today()?"today ":"")+(s===ui.selected?"selected":"")+'"><div class="row between">'+dayBtn(s,Number(s.slice(-2)),"")+'<button type="button" class="life-plus" title="Add appointment or task" aria-label="Add item on '+e(s)+'" data-act="life-add"'+attr("data-date",s)+'>+</button></div>'+rs.slice(0,3).map(info).join("")+(rs.length>3?'<button type="button" class="life-more" data-act="life-day"'+attr("data-date",s)+'>+'+(rs.length-3)+' more</button>':"")+'</div>'}).join("")+'</div>'
+ return '<div class="row between life-cal-head"><h2>'+e(heading)+'</h2><div class="row">'+btn("Previous","life-prev")+btn("Today","life-today")+btn("Next","life-next")+'</div></div><div class="life-month">'+["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].map(s=>'<div class="life-weekday">'+s+'</div>').join("")+Array.from({length:42},(_,i)=>{let s=addDay(first,i),same=s.slice(0,7)===ui.month,rs=sorted(forDate(s));return '<div class="life-day '+(same?"":"outside ")+(s===today()?"today ":"")+(s===ui.selected?"selected":"")+'"><div class="row between">'+dayBtn(s,Number(s.slice(-2)),"")+'<button type="button" class="life-plus" title="Add appointment or task" aria-label="Add item on '+e(s)+'" data-act="life-add"'+attr("data-date",s)+'>+</button></div>'+rs.slice(0,3).map(info).join("")+(rs.length>3?'<button type="button" class="life-more" data-act="life-day"'+attr("data-date",s)+'>+'+(rs.length-3)+' more</button>':"")+'</div>'}).join("")+'</div>'
 }
 function reminderPanel(r){
  const previous=changeNotice(r)?'<div class="notice section">This item may also have a separate Google Calendar copy. Remove or update that copy in Google Calendar manually to avoid duplicate or outdated notifications. <a href="https://calendar.google.com/calendar/u/0/r" target="_blank" rel="noopener noreferrer">Open Google Calendar</a></div>':"";
+ if(r.recurrence)return '<div class="life-reminder"><div class="row between"><strong>Recurring reminder schedule</strong>'+R.eventStatus(r)+'</div><p class="small">'+e(r.paused?"Paused":Q.description(r.recurrence))+' · '+e(r.emailReminders==="No"?"Emails disabled":reminderMinutes(r).map(Q.label).join(" · ")||"No reminders selected")+'</p>'+R.appointment(r)+previous+'</div>';
  if(!isTimed(r)||!Number.isFinite(epoch(r)))return previous;
- const now=Date.now(),z=r.zone||defaultZone(),off=r.emailReminders==="No"||r.status==="Done";
- return '<div class="life-reminder"><div class="row between"><strong>Email reminder schedule</strong>'+R.eventStatus(r)+'</div><div class="life-reminder-grid">'+reminderTimes(r).map(x=>'<div><span class="small">'+x.hours+(x.hours===1?' hour before':' hours before')+'</span><strong>'+e(formatAt(x.at,z,true))+'</strong><small class="small">'+(off?"Reminders off":x.at<=now?"Scheduled time has passed":"Target email time")+'</small></div>').join("")+'</div><p class="small">These are calculated target times. The Apps Script service checks approximately every five minutes. Its cloud schedule shows confirmed synchronization and send states.</p>'+R.appointment(r)+previous+'</div>'
+ const now=Date.now(),z=r.zone||defaultZone(),off=r.emailReminders==="No"||closed(r);
+ return '<div class="life-reminder"><div class="row between"><strong>Email reminder schedule</strong>'+R.eventStatus(r)+'</div><div class="life-reminder-grid">'+reminderTimes(r).map(x=>'<div><span class="small">'+e(Q.label(x.minutes))+'</span><strong>'+e(formatAt(x.at,z,true))+'</strong><small class="small">'+(off?"Reminders off":x.at<=now?"Scheduled time has passed":"Target email time")+'</small></div>').join("")+'</div><p class="small">These are calculated target times. The Apps Script service checks approximately every five minutes. Its cloud schedule shows confirmed synchronization and send states.</p>'+R.appointment(r)+previous+'</div>'
 }
 function card(r,detail=false){
- return '<article class="life-record"><div class="row between"><div><div class="row"><strong>'+e(r.title)+'</strong>'+pill(r.kind==="Appointment"?"Appointment":"Task")+'</div><div class="small">'+e(dateLong(r.date))+(isTimed(r)?" · "+e(rangeText(r))+" · "+e(r.zone||defaultZone()):" · All day")+'</div></div><div class="row">'+pill(r.status,r.status==="Done"?"good":overdue(r)?"warn":"")+pill(r.priority||"Normal")+'</div></div>'+(r.location?'<p class="small section">'+e(r.location)+'</p>':"")+(r.notes&&detail?'<p class="life-notes">'+e(r.notes)+'</p>':"")+'<div class="actions">'+btn("Edit","life-edit",attr("data-id",r.id))+btn(r.status==="Done"?"Reopen":"Complete","life-toggle",attr("data-id",r.id))+btn("Delete","life-delete",attr("data-id",r.id),"danger")+'</div>'+(detail?reminderPanel(r):isTimed(r)?'<div class="actions">'+btn("Reminders","life-details",attr("data-id",r.id))+'</div>':"")+'</article>'
+ const recurring=!!r.recurrence,instance=!!r.seriesId,closedNow=closed(r),tag=recurring?Q.description(r.recurrence):instance?"Recurring occurrence":r.kind==="Appointment"?"Appointment":"Task";
+ const timing=recurring?'Starts '+dateLong(r.date)+' · '+timeText(r)+' · '+Q.description(r.recurrence):dateLong(r.date)+(isTimed(r)?" · "+rangeText(r)+" · "+(r.zone||defaultZone()):" · All day");
+ const actions=recurring?btn("Edit series","life-edit",attr("data-id",r.id))+btn(r.paused?"Resume series":"Pause series","life-pause",attr("data-id",r.id))+btn("Delete series","life-delete",attr("data-id",r.id),"danger"):
+ instance?btn("Edit series","life-edit",attr("data-id",r.seriesId))+btn(closedNow?"Reopen occurrence":"Complete occurrence","life-toggle",attr("data-id",r.id))+(closedNow?"":btn("Skip occurrence","life-skip",attr("data-id",r.id),"danger")):
+ btn("Edit","life-edit",attr("data-id",r.id))+btn(closedNow?"Reopen":"Complete","life-toggle",attr("data-id",r.id))+btn("Delete","life-delete",attr("data-id",r.id),"danger");
+ return '<article class="life-record"><div class="row between"><div><div class="row"><strong>'+e(r.title)+'</strong>'+pill(tag)+'</div><div class="small">'+e(timing)+'</div></div><div class="row">'+pill(recurring?(r.paused?"Paused":"Active series"):r.status,closedNow?"good":overdue(r)?"warn":"")+pill(r.priority||"Normal")+'</div></div>'+(r.location?'<p class="small section">'+e(r.location)+'</p>':"")+(r.notes&&detail?'<p class="life-notes">'+e(r.notes)+'</p>':"")+'<div class="actions">'+actions+'</div>'+(detail?reminderPanel(r):isTimed(r)&&!recurring?'<div class="actions">'+btn("Reminders","life-details",attr("data-id",r.id))+'</div>':"")+'</article>'
 }
 function list(rs,detail=false){return rs.length?'<div class="stack">'+rs.map(r=>card(r,detail)).join("")+'</div>':empty("No scheduled items. Add a task or appointment.")}
 function setup(){return R.setup()}
-function fresh(date){return {title:"",kind:"Appointment",date:validDay(date)?date:today(),time:"09:00",duration:60,zone:defaultZone(),category:"Personal",priority:"Normal",status:"Planned",location:"",shareLocation:"No",emailReminders:"Yes",notes:""}}
+function fresh(date){return {title:"",kind:"Appointment",date:validDay(date)?date:today(),time:"09:00",duration:60,zone:defaultZone(),category:"Personal",priority:"Normal",status:"Planned",location:"",shareLocation:"No",emailReminders:"Yes",reminderMinutes:Q.DEFAULT.slice(),repeatMode:"none",repeatEnd:"never",repeatDays:[],repeatUntil:"",repeatCount:30,customMinutes:"",notes:""}}
+
+const presetMinutes=[2880,1440,720,360,240,120,60,30,15,5,0];
+const repeatModes=[["none","Does not repeat"],["daily","Every day"],["weekdays","Monday to Friday"],["weekly","Every week"],["monthly","Every month"],["yearly","Every year"],["custom","Custom weekdays"]];
+const repeatEnds=[["never","Never"],["date","On a date"],["count","After a number of occurrences"]];
+const weekdays=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+function optionsField(name,label,options,value){return '<label class="field"><span>'+e(label)+'</span><select name="'+name+'">'+options.map(([k,t])=>'<option value="'+e(k)+'"'+(k===value?' selected':'')+'>'+e(t)+'</option>').join("")+'</select></label>'}
+function repeatFields(r){
+ const mode=r.repeatMode??r.recurrence?.mode??"none",end=r.repeatEnd??r.recurrence?.end??"never",days=r.repeatDays??r.recurrence?.days??[],existing=lookup(ui.editing);
+ const choices=existing?repeatModes.filter(([k])=>existing.recurrence?k!=="none":k==="none"):repeatModes;
+ return '<section class="life-rule section"><div class="row between"><h3>Repeat schedule</h3>'+pill(mode==="none"?"One-time":"Recurring")+'</div><div class="fields">'+optionsField("repeatMode","Repeat",choices,mode)+(mode!=="none"?optionsField("repeatEnd","Stop repeating",repeatEnds,end):"")+'</div>'+
+ (mode==="custom"?'<div class="life-check-grid section">'+weekdays.map((d,i)=>'<label class="life-check"><input type="checkbox" name="day_'+i+'" value="1"'+(days.includes(i)?" checked":"")+'><span>'+d+'</span></label>').join("")+'</div>':"")+
+ (mode!=="none"&&end==="date"?'<label class="field section"><span>Last date</span><input type="date" name="repeatUntil" required'+attr("value",r.repeatUntil??r.recurrence?.until??"")+'></label>':"")+
+ (mode!=="none"&&end==="count"?'<label class="field section"><span>Number of occurrences</span><input type="number" name="repeatCount" min="1" max="10000" required'+attr("value",r.repeatCount??r.recurrence?.count??30)+'></label>':"")+
+ '<p class="small section">'+(existing?"Edit this series to change all future occurrences. ":"")+"Recurring items require a start time. Monthly and yearly rules skip dates that do not exist; weekly rules use the selected first date’s weekday."+'</p></section>'
+}
+function reminderFields(r){
+ const chosen=reminderMinutes(r),custom=r.customMinutes??chosen.filter(m=>!presetMinutes.includes(m)).join(", "),enabled=r.emailReminders!=="No";
+ return '<section class="life-rule section"><div class="row between"><h3>Email reminder preferences</h3>'+pill(enabled?chosen.length+" selected":"Emails off")+'</div>'+
+ '<p class="small">Select all reminder times you want for this item. A task can have zero to 20 emails per occurrence.</p>'+
+ (enabled?'<div class="actions">'+btn("Select all presets","life-remind-all")+btn("Clear all","life-remind-clear")+'</div><div class="life-check-grid section">'+presetMinutes.map(m=>'<label class="life-check"><input type="checkbox" name="reminder_'+m+'" value="1"'+(chosen.includes(m)?" checked":"")+'><span>'+e(Q.label(m))+'</span></label>').join("")+'</div>'+
+ '<label class="field section"><span>Additional custom reminders (minutes before, comma-separated)</span><input name="customMinutes" placeholder="e.g. 10, 90, 4320"'+attr("value",custom)+'></label><div class="fields section"><label class="field"><span>Custom amount</span><input name="customAmount" type="number" min="1" placeholder="10"></label>'+optionsField("customUnit","Unit",[["1","Minutes"],["60","Hours"],["1440","Days"]],"1")+'</div><div class="actions">'+btn("Add custom reminder","life-remind-add")+'</div><p class="small">Custom intervals can be up to 7 days before. At-time reminders are checked approximately every five minutes.</p>':'<p class="small">Enable automatic email reminders above to choose times.</p>')+'</section>';
+}
+function formPrefs(v,prior){
+ const mode=v.repeatMode??prior.repeatMode??"none",end=v.repeatEnd??prior.repeatEnd??"never",days=weekdays.map((_,i)=>i).filter(i=>v["day_"+i]==="1");
+ const selected=presetMinutes.filter(m=>v["reminder_"+m]==="1"),custom=String(v.customMinutes??"");
+ const raw=custom.trim()?custom.split(",").map(x=>x.trim()):[],valid=raw.filter(x=>/^\d+$/.test(x)).map(Number);
+ const hidden=v.emailReminders==="No";
+ return {repeatMode:mode,repeatEnd:end,repeatDays:mode==="custom"?days:prior.repeatDays||[],repeatUntil:v.repeatUntil??prior.repeatUntil??"",repeatCount:v.repeatCount??prior.repeatCount??30,customMinutes:hidden?prior.customMinutes??"":custom,reminderMinutes:hidden?reminderMinutes(prior):[...new Set([...selected,...valid])],invalidCustom:!hidden&&raw.some(x=>!/^\d+$/.test(x))};
+}
+
 function editor(){
  let r=ui.draft||fresh(ui.selected),timed=r.kind==="Appointment";
  const fieldList=[
@@ -86,24 +132,31 @@ function editor(){
  F("notes","Private notes","textarea",[],"")
  ];
  const values=fieldList.map(f=>field(f,r[f[0]])).join("");
- return panel(ui.editing?"Edit scheduled item":"Add task or appointment",'<form id="life-form" data-form="life-save"><div class="fields">'+values+'</div><p class="small section">Appointments require a start time. Tasks may be all-day or timed. The end time is calculated from the duration; reminder times use the selected time zone. When connected, future timed items with email reminders enabled are sent to your private reminder service. Location and private notes stay local.</p><div class="actions"><button class="btn primary">'+(ui.editing?"Save changes":"Save item")+'</button>'+btn("Cancel","life-cancel")+'</div></form>')
+ return panel(ui.editing?"Edit scheduled item":"Add task or appointment",'<form id="life-form" data-form="life-save"><div class="fields">'+values+'</div>'+repeatFields(r)+reminderFields(r)+'<p class="small section">Appointments require a start time. Tasks may be all-day or timed. The end time is calculated from the duration; reminder times use the selected time zone. When connected, future timed items with email reminders enabled are sent to your private reminder service. Location and private notes stay local.</p><div class="actions"><button class="btn primary">'+(ui.editing?"Save changes":"Save item")+'</button>'+btn("Cancel","life-cancel")+'</div></form>')
 }
-function capture(t){let f=$("#life-form");if(!f)return;let v=Object.fromEntries(new FormData(f));ui.draft={...ui.draft,...v};if(t?.name==="kind"){if(v.kind==="Appointment"&&!v.time)ui.draft.time="09:00";render()}}
+function capture(t){
+ const f=$("#life-form");if(!f)return;const v=Object.fromEntries(new FormData(f)),prior=ui.draft||fresh(ui.selected),prefs=formPrefs(v,prior);
+ ui.draft={...prior,...v,...prefs};
+ if(t&&["kind","repeatMode","repeatEnd","emailReminders"].includes(t.name)){if((v.kind==="Appointment"||prefs.repeatMode!=="none")&&!v.time)ui.draft.time="09:00";render()}
+}
 function selectDate(s){if(!validDay(s))return;ui.selected=s;ui.month=s.slice(0,7);S.go("calendar")}
 function startNew(s){ui.selected=validDay(s)?s:today();ui.month=ui.selected.slice(0,7);ui.editing="";ui.draft=fresh(ui.selected);S.go("planner");window.scrollTo(0,0)}
-function edit(id){let r=lookup(id);if(!r)return;ui.editing=id;ui.draft={...fresh(r.date),...r,kind:r.kind==="Appointment"?"Appointment":"Task",time:r.time||"",zone:r.zone||defaultZone(),duration:r.duration||60};S.go("planner");window.scrollTo(0,0)}
+function edit(id){let r=lookup(id);if(!r)return;if(r.seriesId){r=masterFor(r.seriesId);id=r.id}ui.editing=id;ui.draft={...fresh(r.date),...r,repeatMode:r.recurrence?.mode||"none",repeatEnd:r.recurrence?.end||"never",repeatDays:r.recurrence?.days||[],repeatUntil:r.recurrence?.until||"",repeatCount:r.recurrence?.count||30,customMinutes:reminderMinutes(r).filter(m=>!presetMinutes.includes(m)).join(", "),kind:r.kind==="Appointment"?"Appointment":"Task",time:r.time||"",zone:r.zone||defaultZone(),duration:r.duration||60};S.go("planner");window.scrollTo(0,0)}
 function planner(){let rs=sorted(data()).filter(r=>(ui.filter==="All"||r.kind===ui.filter||(ui.filter==="Task"&&r.kind!=="Appointment"))&&(!ui.search.trim()||[r.title,r.category,r.date,r.notes,r.location,r.time].join(" ").toLowerCase().includes(ui.search.trim().toLowerCase())));return '<div class="life-planner">'+editor()+panel("Your schedule",'<div class="fields"><label class="field"><span>Search</span><input id="life-search" type="search"'+attr("value",ui.search)+' placeholder="Search your schedule"></label>'+field(F("filter","Type","select",["All","Appointment","Task"],ui.filter),ui.filter)+'</div><div class="section" id="life-records">'+list(rs,true)+'</div>')+'</div>'}
-function calendar(){let rs=sorted(data().filter(r=>r.date===ui.selected));return '<section class="panel">'+monthGrid()+'</section>'+section(panel(dateLong(ui.selected),'<div class="row between"><span class="small">'+rs.length+' scheduled items</span>'+btn("Add appointment / task","life-add",attr("data-date",ui.selected),"primary")+'</div>'+section(list(rs,true))))}
-function overview(){let all=data(),open=all.filter(r=>r.status!=="Done"),next=upcoming(),timed=next.filter(r=>isTimed(r));return '<div class="life-hero"><div><span class="small">YOUR PERSONAL WORKSPACE</span><h2>Plan your day.</h2><p>Keep track of tasks, appointments and important dates.</p><div class="actions">'+btn("Add appointment","life-add",attr("data-date",today()),"primary")+btn("Open calendar","tab",'data-tab="calendar"')+'</div></div><div class="life-next"><span class="small">NEXT TIMED APPOINTMENT / TASK</span>'+(timed[0]?'<h3>'+e(timed[0].title)+'</h3><p>'+e(dateLong(timed[0].date))+' · '+e(timeText(timed[0]))+'</p>'+btn("View reminder schedule","life-details",attr("data-id",timed[0].id)):'<h3>Nothing scheduled yet</h3><p>Add your first timed appointment.</p>')+'</div></div>'+section(grid(metric("Open items",open.length),metric("Due today",open.filter(r=>r.date===today()).length),metric("Overdue",open.filter(overdue).length),metric("Upcoming timed items",timed.length)))+section(panel("Next seven days",week()))+section(panel("Upcoming schedule",list(next.slice(0,8))))+section('<h2>Your studios</h2><div class="links">'+apps.filter(a=>a[0]!=="life").map(a=>'<a class="appcard" href="'+base+a[5]+'"><span class="mark" style="background:'+a[3]+'">'+a[4]+'</span><strong>'+e(a[1])+'</strong><small>'+e(a[2])+'</small></a>').join("")+'</div>')+section('<h2>Existing websites</h2><div class="links">'+[["Watch History","Your movies and shows","../"],["CIP C13","Study and practice tests","../c13/"],["Citizenship","Study guide and mock exams","../citizenship/"]].map(([title,desc,path])=>'<a class="appcard" href="'+base+path+'"><strong>'+title+'</strong><small>'+desc+'</small></a>').join("")+'</div>')}
+function calendar(){let rs=sorted(forDate(ui.selected));return '<section class="panel">'+monthGrid()+'</section>'+section(panel(dateLong(ui.selected),'<div class="row between"><span class="small">'+rs.length+' scheduled items</span>'+btn("Add appointment / task","life-add",attr("data-date",ui.selected),"primary")+'</div>'+section(list(rs,true))))}
+function overview(){let all=data().filter(r=>!r.recurrence).concat(forDate(today()).filter(r=>r.seriesId)),open=all.filter(r=>!closed(r)),next=upcoming(),timed=next.filter(r=>isTimed(r));return '<div class="life-hero"><div><span class="small">YOUR PERSONAL WORKSPACE</span><h2>Plan your day.</h2><p>Keep track of tasks, appointments and important dates.</p><div class="actions">'+btn("Add appointment","life-add",attr("data-date",today()),"primary")+btn("Open calendar","tab",'data-tab="calendar"')+'</div></div><div class="life-next"><span class="small">NEXT TIMED APPOINTMENT / TASK</span>'+(timed[0]?'<h3>'+e(timed[0].title)+'</h3><p>'+e(dateLong(timed[0].date))+' · '+e(timeText(timed[0]))+'</p>'+btn("View reminder schedule","life-details",attr("data-id",timed[0].id)):'<h3>Nothing scheduled yet</h3><p>Add your first timed appointment.</p>')+'</div></div>'+section(grid(metric("Open items",open.length),metric("Due today",open.filter(r=>r.date===today()).length),metric("Overdue",open.filter(overdue).length),metric("Upcoming timed items",timed.length)))+section(panel("Next seven days",week()))+section(panel("Upcoming schedule",list(next.slice(0,8))))+section('<h2>Your studios</h2><div class="links">'+apps.filter(a=>a[0]!=="life").map(a=>'<a class="appcard" href="'+base+a[5]+'"><span class="mark" style="background:'+a[3]+'">'+a[4]+'</span><strong>'+e(a[1])+'</strong><small>'+e(a[2])+'</small></a>').join("")+'</div>')+section('<h2>Existing websites</h2><div class="links">'+[["Watch History","Your movies and shows","../"],["CIP C13","Study and practice tests","../c13/"],["Citizenship","Study guide and mock exams","../citizenship/"]].map(([title,desc,path])=>'<a class="appcard" href="'+base+path+'"><strong>'+title+'</strong><small>'+desc+'</small></a>').join("")+'</div>')}
 function show(){return '<div class="life-page">'+tabs([["overview","Overview"],["planner","Planner"],["calendar","Calendar"],["reminders","Email reminders"]])+(S.tab!=="reminders"?'<div class="row between life-connection-strip"><div class="row">'+pill(R.verified?"Email reminders connected":R.connected?"Reminder connection saved":"Email reminders not connected",R.verified?"good":"warn")+(R.pending?pill(R.pending+" sync pending","warn"):"")+'</div>'+btn("Manage email reminders","tab",'data-tab="reminders"')+'</div>':"")+({overview,planner,calendar,reminders:()=>setup()+panel("Upcoming timed reminders",list(upcoming().filter(isTimed),true))}[S.tab]||overview)()+'</div>'}
 function changeNotice(r){return r.calendarStatus==="confirmed"||r.calendarStatus==="opened"||r.calendarStatus==="changed"}
 function updateRecord(v){
- let old=lookup(ui.editing),kind=types.includes(v.kind)?v.kind:"Task",title=String(v.title||"").trim(),date=String(v.date||""),time=String(v.time||""),zone=String(v.zone||defaultZone()),minutes=Number(v.duration||60);
+ let old=lookup(ui.editing),prefs=formPrefs(v,ui.draft||fresh(ui.selected)),kind=types.includes(v.kind)?v.kind:"Task",title=String(v.title||"").trim(),date=String(v.date||""),time=String(v.time||""),zone=String(v.zone||defaultZone()),minutes=Number(v.duration||60);
  if(!title||!validDay(date))throw Error("Enter a title and valid date.");
- if(kind==="Appointment"&&!time)throw Error("An appointment needs a start time.");
+ if((kind==="Appointment"||prefs.repeatMode!=="none")&&!time)throw Error("A timed or recurring item needs a start time.");
+ if(prefs.invalidCustom)throw Error("Enter custom minutes as whole numbers separated by commas.");
+ const recurrence=Q.normalize({mode:prefs.repeatMode,days:prefs.repeatDays,end:prefs.repeatEnd,until:prefs.repeatUntil,count:prefs.repeatCount},date),chosen=Q.minutes(prefs.reminderMinutes);
+ if(old&&!!old.recurrence!==!!recurrence)throw Error("Create a new item to change between recurring and one-time.");
  if(time&&(!Number.isInteger(minutes)||minutes<5||minutes>1440))throw Error("Duration must be a whole number from 5 to 1440 minutes.");
  let startAt=time?localToUtc(date,time,zone):"";
- const r={...old,id:old?.id||S.uid(),title,kind,date,time,duration:time?minutes:60,zone,startAt,emailReminders:v.emailReminders==="No"?"No":"Yes",category:categories.includes(v.category)?v.category:"Personal",priority:["Normal","High","Low"].includes(v.priority)?v.priority:"Normal",status:statuses.includes(v.status)?v.status:"Planned",location:String(v.location||"").trim(),shareLocation:old?.shareLocation||"No",notes:String(v.notes||""),calendarStatus:old?.calendarStatus||"none"};
+ const r={...old,id:old?.id||S.uid(),title,kind,date,time,duration:time?minutes:60,zone,startAt,recurrence,reminderMinutes:chosen,paused:old?.paused||false,emailReminders:v.emailReminders==="No"?"No":"Yes",category:categories.includes(v.category)?v.category:"Personal",priority:["Normal","High","Low"].includes(v.priority)?v.priority:"Normal",status:recurrence?"Planned":statuses.includes(v.status)?v.status:"Planned",location:String(v.location||"").trim(),shareLocation:old?.shareLocation||"No",notes:String(v.notes||""),calendarStatus:old?.calendarStatus||"none"};
  if(old&&changeNotice(old)&&["title","date","time","duration","zone","location","shareLocation"].some(k=>String(old[k]??"")!==String(r[k]??"")))r.calendarStatus="changed";
  if(old)S.data.tasks=S.data.tasks.map(x=>x.id===r.id?r:x);else S.data.tasks.push(r);
  R.onSaved(r,old);
@@ -113,15 +166,30 @@ function details(id){let r=lookup(id);if(!r)return;ui.selected=r.date;ui.month=r
 S.init({defaults:{tasks:[],reminderQueue:[]},defaultTab:"overview",render:show,
  async action(a,b){if(a.startsWith("gas-")){await R.action(a,b);return}let id=b.dataset.id,r=lookup(id);try{
  if(a==="life-add")startNew(b.dataset.date);else if(a==="life-edit")edit(id);else if(a==="life-details")details(id);else if(a==="life-cancel"){ui.editing="";ui.draft=null;render()}
+ else if(a==="life-remind-all"||a==="life-remind-clear"||a==="life-remind-add"){
+  const f=$("#life-form");if(!f)return;const v=Object.fromEntries(new FormData(f));capture();
+  if(a==="life-remind-all"){ui.draft.reminderMinutes=[...new Set([...presetMinutes,...ui.draft.reminderMinutes])];Q.minutes(ui.draft.reminderMinutes)}
+  else if(a==="life-remind-clear"){ui.draft.reminderMinutes=[];ui.draft.customMinutes=""}
+  else{const amount=Number(v.customAmount),m=amount*Number(v.customUnit);if(!Number.isInteger(amount)||amount<1||!Number.isInteger(m)||m>Q.MAX_OFFSET)throw Error("Choose a whole-number interval up to 7 days.");const next=Q.minutes([...new Set([...ui.draft.reminderMinutes,m])]);ui.draft.reminderMinutes=next;ui.draft.customMinutes=next.filter(x=>!presetMinutes.includes(x)).join(", ")}
+  render()
+ }
  else if(a==="life-day")selectDate(b.dataset.date);
  else if(a==="life-prev"||a==="life-next"){ui.month=monthShift(ui.month,a==="life-prev"?-1:1);ui.selected=ui.month+"-01";render()}
  else if(a==="life-today"){ui.month=today().slice(0,7);ui.selected=today();render()}
+ else if(a==="life-pause"&&r?.recurrence){const old={...r};r.paused=!r.paused;R.onSaved(r,old);save();render();say(r.paused?"Series paused. Check synchronization.":"Series resumed. Check synchronization.")}
+ else if((a==="life-toggle"||a==="life-skip")&&r?.seriesId){
+  const p=masterFor(r.seriesId),state=a==="life-skip"?"skip":closed(r)?"reopen":"done";
+  if(!p)return;const start=Date.parse(r.startAt);
+  if(R.connected&&p.emailReminders!=="No"&&(!Number.isFinite(start)||start<Date.now()-7*86400000||start>Date.now()+30*86400000))throw Error("Cloud completion and skip actions support occurrences from 7 days ago to 30 days ahead.");
+  p.occurrenceStates=p.occurrenceStates||{};if(state==="reopen")delete p.occurrenceStates[r.date];else p.occurrenceStates[r.date]=state;
+  R.onOccurrence(p,r,state);save();render();say(state==="done"?"Occurrence completed. Future occurrences are unchanged.":state==="skip"?"Occurrence skipped. Future occurrences are unchanged.":"Occurrence reopened.")
+ }
  else if(a==="life-toggle"&&r){const old={...r};r.status=r.status==="Done"?"Planned":"Done";R.onSaved(r,old);save();render();if(changeNotice(r))say("Status updated. Any separate Google Calendar reminders must be managed there.")}
- else if(a==="life-delete"&&r){if(!confirm(changeNotice(r)?"Delete this item and request cancellation of its Apps Script reminders? Any separate Google Calendar copy must be removed there.":"Delete this item and request cancellation of any synchronized email reminders?"))return;R.onDelete(r);S.data.tasks=S.data.tasks.filter(x=>x.id!==id);if(ui.editing===id){ui.editing="";ui.draft=null}save();render()}
+ else if(a==="life-delete"&&r){if(!confirm(r.recurrence?"Delete this entire recurring series and cancel its future reminders?":changeNotice(r)?"Delete this item and request cancellation of its Apps Script reminders? Any separate Google Calendar copy must be removed there.":"Delete this item and request cancellation of any synchronized email reminders?"))return;R.onDelete(r);S.data.tasks=S.data.tasks.filter(x=>x.id!==id);if(ui.editing===id){ui.editing="";ui.draft=null}save();render()}
 
  }catch(err){say(err.message)}},
  submit(k,v){if(k==="gas-connect"){void R.connect(v);return}if(k==="life-save")try{updateRecord(v)}catch(err){say(err.message)}},
- input(t){if(t.id==="life-search"){ui.search=t.value;$("#life-records").innerHTML=list(sorted(data()).filter(r=>(ui.filter==="All"||r.kind===ui.filter||(ui.filter==="Task"&&r.kind!=="Appointment"))&&(!ui.search.trim()||[r.title,r.category,r.date,r.notes,r.location,r.time].join(" ").toLowerCase().includes(ui.search.trim().toLowerCase()))),true)}else if(t.closest?.("#life-form"))capture(t)},
+ input(t){if(t.id==="life-search"){ui.search=t.value;$("#life-records").innerHTML=list(sorted(data()).filter(r=>(ui.filter==="All"||r.kind===ui.filter||(ui.filter==="Task"&&r.kind!=="Appointment"))&&(!ui.search.trim()||[r.title,r.category,r.date,r.notes,r.location,r.time].join(" ").toLowerCase().includes(ui.search.trim().toLowerCase()))),true)}else if(t.closest?.("#life-form")&&!["kind","repeatMode","repeatEnd","emailReminders"].includes(t.name))capture(t)},
  change(t){if(t.name==="filter"){ui.filter=t.value;render()}else if(t.closest?.("#life-form"))capture(t)}
 });
 R.start();

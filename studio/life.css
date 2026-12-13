@@ -7,3 +7,14 @@
 @media(max-width:720px){.life-server-states{grid-template-columns:1fr}.life-server-states>div{display:flex;align-items:center;justify-content:space-between;gap:7px}.life-server-states strong{margin:0}.life-connection-strip{gap:8px}.life-setup-steps{font-size:12px}}
 
 .life-reminder-grid,.life-server-states{grid-template-columns:repeat(auto-fit,minmax(min(100%,100px),1fr))}@media(max-width:720px){.life-reminder-grid,.life-server-states{grid-template-columns:1fr}}
+
+/* Recurrence and configurable reminder editor */
+.life-rule{border:1px solid var(--line,#41465b);background:rgba(125,130,200,.06);border-radius:12px;padding:16px}
+.life-rule h3{font-size:1rem;margin:0}
+.life-rule .fields{margin-top:12px}
+.life-check-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:9px}
+.life-check{display:flex;align-items:center;gap:9px;padding:11px;border:1px solid var(--line,#41465b);border-radius:8px;cursor:pointer;color:inherit;background:rgba(125,130,200,.05)}
+.life-check:has(input:checked){border-color:var(--accent,#959cff);background:rgba(149,156,255,.12)}
+.life-check input{width:18px;height:18px;min-width:18px;margin:0;accent-color:var(--accent,#959cff)}
+.life-rule .actions{flex-wrap:wrap}
+@media(max-width:580px){.life-check-grid{grid-template-columns:1fr 1fr}.life-check{padding:8px;font-size:.83rem}.life-rule{padding:12px}}
