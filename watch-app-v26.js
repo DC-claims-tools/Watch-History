@@ -887,15 +887,15 @@ function libraryMediaButtons(){
   const titles=all();
   return '<div class="media-switch" role="group" aria-label="Quick library filters">'+[['all','All titles',titles.length],['tv','TV Shows',titles.filter(t=>t.type==='tv').length],['movie','Movies',titles.filter(t=>t.type==='movie').length],['Watchlist','Watchlist',titles.filter(t=>info(t).status==='Watchlist').length]].map(([k,label,n])=>'<button type="button" class="media-tab '+(filter===k?'active':'')+'" aria-pressed="'+(filter===k)+'" data-type="'+k+'" onclick="libraryMediaView(this.dataset.type)"><span>'+label+'</span><strong>'+n+'</strong></button>').join('')+'</div>';
 }
-function librarySection(label,rows,kind,layout,empty=true){
+function librarySection(label,rows,kind,layout,empty=true,watchedSection=false){
   const isFiltered=!!query||!!collectionFilter||!['all','tv','movie'].includes(filter);
-  const featured=!isFiltered?rows.filter(t=>(prefs.pinned&&t.pinned)||(kind==='tv'&&prefs.continue&&info(t).status==='Watching')):[];
+  const featured=!isFiltered&&!watchedSection?rows.filter(t=>(prefs.pinned&&t.pinned)||(kind==='tv'&&prefs.continue&&info(t).status==='Watching')):[];
   const ids=new Set(featured.map(t=>t.id));
   const regular=rows.filter(t=>!ids.has(t.id));
   const grid=list=>'<div class="up-title-grid '+layout+'">'+list.map(t=>titleCard(t)).join('')+'</div>';
   const groups=(featured.length?'<div class="media-featured"><h3>'+(kind==='tv'?'Pinned & continue watching':'Pinned movies')+'</h3>'+grid(featured)+'</div>':'')+(regular.length?grid(regular):'');
   const add='<button type="button" class="ghost media-add" data-kind="'+kind+'" onclick="go(\'discover\');searchKind=this.dataset.kind;$(\'catalogType\').value=searchKind">+ Add '+(kind==='tv'?'show':'movie')+'</button>';
-  return '<section class="media-section media-'+kind+'" aria-label="'+esc(label)+'"><div class="media-section-heading"><div><h2>'+esc(label)+'</h2><span class="meta">'+rows.length+' '+(rows.length===1?'title':'titles')+'</span></div>'+add+'</div>'+(rows.length?groups:empty?'<div class="empty media-empty"><p>No '+(kind==='tv'?'TV shows':'movies')+(isFiltered?' match the current filters.':' in your library yet.')+'</p></div>':'')+'</section>';
+  return '<section class="media-section media-'+kind+'" aria-label="'+esc(label)+'"><div class="media-section-heading"><div><h2>'+esc(label)+'</h2><span class="meta">'+rows.length+' '+(rows.length===1?'title':'titles')+'</span></div>'+(watchedSection?'':add)+'</div>'+(rows.length?groups:empty?'<div class="empty media-empty"><p>No '+(kind==='tv'?'TV shows':'movies')+(isFiltered?' match the current filters.':' in your library yet.')+'</p></div>':'')+'</section>';
 }
 function renderLibrary(){
   old_renderLibrary();
@@ -907,15 +907,29 @@ function renderLibrary(){
   // Retired old one-time seed repair.
   if(query.trim())queueSearch(query,librarySearchKind,true);else{cancelSearch();setLibrarySearchMode(false);renderCards()}
 }
+// Keep watched titles in a separate bottom section, regardless of pin or sort.
+function splitLibraryRows(rows){
+  const active=[],watched=[];
+  for(const t of rows)(viewingHighlight(t).cls==='viewed-complete'?watched:active).push(t);
+  return {active,watched};
+}
+function libraryBoard(rows,layout,showTV,showMovies,watchedSection=false){
+  const tv=rows.filter(t=>t.type==='tv'),movies=rows.filter(t=>t.type==='movie');
+  const tvVisible=showTV&&(!watchedSection||tv.length>0),movieVisible=showMovies&&(!watchedSection||movies.length>0);
+  return '<div class="media-board '+(tvVisible&&movieVisible?'two-media':'one-media')+'">'+(tvVisible?librarySection('TV Shows',tv,'tv',layout,true,watchedSection):'')+(movieVisible?librarySection('Movies',movies,'movie',layout,true,watchedSection):'')+'</div>';
+}
 function renderCards(){
   const root=$('cards');if(!root)return;
   if(view==='library'&&query.trim()){root.hidden=true;return}root.hidden=false;
   if($('upLibrarySections'))$('upLibrarySections').hidden=!!query||!!collectionFilter||filter!=='all';
   const rows=all().filter(t=>{const i=info(t);return(!collectionFilter||collectionIds(t).includes(collectionFilter))&&(!query||norm([t.title,t.year,...(t.aliases||[])].join(' ')).includes(norm(query)))&&(filter==='all'||filter===t.type||filter===i.status||(filter==='Completed'&&i.done)||(filter==='new'&&(i.newSeason||i.newEpisodes)))});
   rows.sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(filter==='Watching'?Number(!!(info(b).newSeason||info(b).newEpisodes))-Number(!!(info(a).newSeason||info(a).newEpisodes)):0)||(sort==='title'?a.title.localeCompare(b.title):sort==='added'?String(b.addedAt||'').localeCompare(String(a.addedAt||'')):String(info(b).last||b.addedAt||'').localeCompare(String(info(a).last||a.addedAt||''))));
-  const layout=['compact','poster','list','detail'].includes(prefs.layout)?prefs.layout:'compact',tv=rows.filter(t=>t.type==='tv'),movies=rows.filter(t=>t.type==='movie');
+  const layout=['compact','poster','list','detail'].includes(prefs.layout)?prefs.layout:'compact';
   const showTV=filter!=='movie',showMovies=filter!=='tv'&&filter!=='Watching'&&filter!=='new';
-  root.innerHTML='<div class="media-board '+(showTV&&showMovies?'two-media':'one-media')+'">'+(showTV?librarySection('TV Shows',tv,'tv',layout):'')+(showMovies?librarySection('Movies',movies,'movie',layout):'')+'</div>';
+  const {active,watched}=splitLibraryRows(rows);
+  const activeBoard=active.length||!watched.length?libraryBoard(active,layout,showTV,showMovies):'';
+  const bottom=watched.length?'<section class="watched-library-section" aria-labelledby="watchedLibraryHeading"><div class="watched-library-heading"><h2 id="watchedLibraryHeading">Already watched</h2><span class="meta">'+watched.length+' '+(watched.length===1?'title':'titles')+' · completed or caught up</span></div>'+libraryBoard(watched,layout,showTV,showMovies,true)+'</section>':'';
+  root.innerHTML=activeBoard+bottom;
 }
 function releaseEvents(){
   const out=[];
