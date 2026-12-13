@@ -2,7 +2,7 @@
 'use strict';
 const $=id=>document.getElementById(id), KEY='watch-history-v1', CONFIG='watch-history-config-v1';
 let db={items:{},deleted:{}},config={},view='library',filter='all',query='',sort='recent',activeId=null,searchSeq=0,cloud=null,unsub=null,user=null,syncError='',syncVerified=false,syncBusy=false,pendingWrites=0,syncLast='',installPrompt=null,toastTimer;
-try{db=JSON.parse(localStorage.getItem(KEY)||'null')||db;config=JSON.parse(localStorage.getItem(CONFIG)||'{}')}catch(e){} if(!config||typeof config!=='object'||Array.isArray(config))config={};if(!db||typeof db!=='object'||Array.isArray(db))db={items:{},deleted:{}};db.items||={};db.deleted||={};
+try{config=JSON.parse(localStorage.getItem(CONFIG)||'{}')}catch(e){} if(!config||typeof config!=='object'||Array.isArray(config))config={};
 // Public Firebase web application configuration; access is enforced by Firebase Auth and Firestore rules.
 config.firebase={"apiKey":"AIzaSyAElKsas-xDbhIys7fqWr6K8XivQ63km8Y","authDomain":"watch-history-31e22.firebaseapp.com","projectId":"watch-history-31e22","storageBucket":"watch-history-31e22.firebasestorage.app","messagingSenderId":"832131698577","appId":"1:832131698577:web:83e3fc7e0197bac8169430"};
 
@@ -23,17 +23,15 @@ function refreshMovieCredential(previous){
   if(repairNeedsKey&&movieCredential()){repairNeedsKey=false;repairRan=false;}
   if((view==='discover'||view==='library')&&query.trim()&&$('results'))queueSearch(query,activeCatalogueKind(),true);
 }
-function saveSharedMovieCredential(){
+async function saveSharedMovieCredential(){
   const credential=$('tmdbKey').value.trim()||movieCredential();
   if(!/^(?:[a-fA-F0-9]{32}|[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.test(credential)||credential.length>2048){notify('Enter a valid TMDB API key or read access token');return false}
   const id=TMDB_SHARED_ID,previous=db.items[id],deleted=db.deleted[id],old=movieCredential();
   const t={id,type:'catalogue-config',title:'Shared movie catalogue settings',credential,updatedAt:now()};
-  db.items[id]=t;delete db.deleted[id];
-  if(!store()){if(previous)db.items[id]=previous;else delete db.items[id];if(deleted)db.deleted[id]=deleted;return false}
+  if(!await recordUpdate(t,true))return false;
   $('tmdbKey').value='';
-  saveReceipt={id,at:t.updatedAt,message:'Shared movie key'};
-  refreshMovieCredential(old);
-  pushRecord(id);updateMovieCredentialStatus();notify('Key saved on this device; syncing to Firebase');return true;
+  saveReceipt={id,at:db.items[id].updatedAt,message:'Shared movie key'};
+  updateMovieCredentialStatus();notify('Key saved on this device; syncing to Firebase');return true;
 }
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const safeUrl=v=>{try{let u=new URL(v);return u.protocol==='https:'?u.href:''}catch{return ''}};
 const now=()=>new Date().toISOString(),uid=()=>globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2), norm=v=>String(v||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
@@ -44,13 +42,84 @@ function releaseInfo(t){const list=episodes(t),watched=list.filter(e=>e.watched)
 function info(t){let ep=episodes(t),watched=ep.filter(e=>e.watched),a=ep.filter(available),wa=a.filter(e=>e.watched),seasons=Object.values(t.seasons||{}),complete=seasons.filter(s=>s.episodes.length&&s.episodes.every(e=>e.watched)).length;let started=t.type==='movie'?!!t.movieWatched:watched.length>0;let allKnown=ep.length>0&&watched.length===ep.length,release=t.type==='tv'?releaseInfo(t):{};let ended=/^(ended|cancelled|canceled)$/i.test(t.catalogStatus||'');let done=t.type==='movie'?!!t.movieWatched:allKnown&&(t.source!=='maze'||ended)&&!release.nextPremiere;let next=ep.filter(e=>available(e)&&!e.watched).sort((a,b)=>a.season-b.season||a.number-b.number)[0];let status=done?'Completed':t.status==='dropped'?'Dropped':t.status==='paused'?'On hold':started?(next?'Watching':'Watched'):'Watchlist';let dates=[t.movieWatched?.at,...watched.map(e=>e.watched.at)].filter(Boolean).sort();return{total:ep.length,watched:watched.length,complete,seasons:seasons.length,status,next,last:dates.at(-1),started,done,upcoming:ep.filter(e=>!available(e)).length,...release}}
 function displayAirdate(d){return new Date(d+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}
 function releaseHTML(i){if(!i)return '';let out=[];if(i.newSeason)out.push('<strong class="release-label">New season available · Season '+i.newSeason+'</strong>');else if(i.newEpisodes)out.push('<strong class="release-label">'+i.newEpisodes+(i.newEpisodes===1?' new episode available':' new episodes available')+'</strong>');if(i.nextPremiere)out.push('<div class="meta">Season '+esc(i.nextPremiere[0])+' premieres '+esc(displayAirdate(i.nextPremiere[1]))+'</div>');if(i.nextEpisode&&(!i.nextPremiere||i.nextEpisode.airdate!==i.nextPremiere[1]))out.push('<div class="meta">Next release: S'+i.nextEpisode.season+' E'+i.nextEpisode.number+' · '+esc(displayAirdate(i.nextEpisode.airdate))+'</div>');return out.join('')}
-function store(){try{localStorage.setItem(KEY,JSON.stringify(db));return true}catch(e){notify('Storage failed. Export a backup now.');return false}}
+// All library mutations pass through a serialized, durable IndexedDB transaction.
+let localDB=null,localRevision=0,storageReady=false,storageQueue=Promise.resolve(),localSaving=0,localSaveError='';
+function readLegacyStorage(key){
+  let raw=null;try{raw=localStorage.getItem(key)}catch{}
+  if(raw===null)return {raw:null,value:null};
+  let value;try{value=JSON.parse(raw)}catch{throw Error('Existing '+key+' data could not be read. It was not changed. Export or recover it before continuing.')}
+  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Invalid existing storage: '+key);
+  return {raw,value};
+}
+async function initializeLocalStorage(){
+  if(!window.WatchHistoryStorage)throw Error('IndexedDB storage script did not load. Refresh the website.');
+  const legacy=readLegacyStorage(KEY),backup=readLegacyStorage(BACKUP_KEY);
+  if(legacy.value&&(!legacy.value.items||typeof legacy.value.items!=='object'||Array.isArray(legacy.value.items)||legacy.value.deleted&&typeof legacy.value.deleted!=='object'))throw Error('Existing library has an unexpected format. It has not been changed.');
+  const old=legacy.value?{items:legacy.value.items,deleted:legacy.value.deleted||{}}:null;
+  const oldBackup=backup.value&&backup.value.data&&typeof backup.value.at==='string'?backup.value:null;
+  localDB=await window.WatchHistoryStorage.open(old,oldBackup);
+  db=localDB.initial.data;localRevision=localDB.initial.revision;storageReady=true;
+  // Transaction has completed successfully. Only remove the exact snapshots we migrated.
+  try{if(legacy.raw!==null&&localStorage.getItem(KEY)===legacy.raw)localStorage.removeItem(KEY);
+      if(oldBackup&&localStorage.getItem(BACKUP_KEY)===backup.raw)localStorage.removeItem(BACKUP_KEY)}catch{}
+}
+function queueStorageTask(action){
+  const job=storageQueue.then(action,action);storageQueue=job.catch(()=>{});return job;
+}
+function localRecordStamp(t,deleted=''){
+  const prior=Math.max(Date.parse(t?.updatedAt)||0,Date.parse(deleted)||0);
+  return new Date(Math.max(Date.now(),prior+1)).toISOString();
+}
+async function reloadLocalRecords(){
+  if(!storageReady)return false;
+  return queueStorageTask(async()=>{
+    try{const latest=await localDB.load();if(latest.revision===localRevision)return false;
+      const previous=movieCredential();db=latest.data;localRevision=latest.revision;refreshMovieCredential(previous);repaintRemote();return true;
+    }catch(e){localSaveError=e.message||'Unable to read local records';updateWorkspaceSync();return false}
+  });
+}
+async function mutateLibrary(action){
+  if(!storageReady)return {ok:false,error:'Local database is not ready. Reload the website.'};
+  localSaving++;updateWorkspaceSync();
+  try{return await queueStorageTask(async()=>{
+    const before=db,previousCredential=movieCredential();
+    const draft={items:Object.assign(Object.create(null),before.items),deleted:Object.assign(Object.create(null),before.deleted)};
+    try{
+      let value;db=draft;
+      try{value=action(draft);if(value&&typeof value.then==='function')throw Error('Local mutation must be synchronous')}finally{db=before}
+      const changes=window.WatchHistoryStorage.delta(before,draft);
+      if(changes.length){localRevision=await localDB.commit(changes,localRevision);db=draft;refreshMovieCredential(previousCredential)}
+      localSaveError='';return {ok:true,changed:!!changes.length,value};
+    }catch(e){
+      db=before;
+      if(e?.name==='StorageConflictError'){
+        try{const latest=await localDB.load();db=latest.data;localRevision=latest.revision;refreshMovieCredential(previousCredential);repaintRemote()}catch{}
+      }
+      localSaveError=e?.message||'Local save failed';
+      notify('Save failed: '+localSaveError);return {ok:false,error:localSaveError};
+    }
+  })}finally{localSaving--;updateWorkspaceSync()}
+}
+async function deleteLocalRecord(id,expected){
+  const deleted=db.deleted[id];
+  const result=await mutateLibrary(draft=>{
+    if(draft.items[id]!==expected||draft.deleted[id]!==deleted)throw Error('This item changed. Reopen it and try again.');
+    delete draft.items[id];draft.deleted[id]=localRecordStamp(expected,deleted);
+  });
+  if(result.ok)pushRecord(id);return result.ok;
+}
+
 function notify(s){const toast=$('toast'),inside=$('modalNotice'),target=$('modal').open&&inside?inside:toast;toast.classList.add('hidden');if(inside)inside.classList.add('hidden');target.textContent=s;target.classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>{toast.classList.add('hidden');if(inside)inside.classList.add('hidden')},3200)}
 let saveReceipt=null;
 function copyTitle(id){return JSON.parse(JSON.stringify(db.items[id]))}
-function save(t,{close=true,message='Changes'}={}){const id=t.id,previous=db.items[id],deleted=db.deleted[id];t.updatedAt=now();db.items[id]=t;delete db.deleted[id];if(!store()){if(previous)db.items[id]=previous;else delete db.items[id];if(deleted)db.deleted[id]=deleted;return false}if(close){closeModal();view='library';query='';filter='all';}saveReceipt={id,at:t.updatedAt,message};pushRecord(id);render();if(activeId===id)renderDetail(id,true);notify(message+' saved on this device');return true}
+async function save(t,{close=true,message='Changes'}={}){
+  const id=t.id;
+  if(!await recordUpdate(t,true))return false;
+  if(close){await closeModal();view='library';query='';filter='all'}
+  saveReceipt={id,at:db.items[id].updatedAt,message};render();if(activeId===id)renderDetail(id,true);notify(message+' saved on this device');return true;
+}
 function confirmSaveReceipt(){if(!saveReceipt||!syncVerified)return;const receipt=saveReceipt;saveReceipt=null;if(db.items[receipt.id]?.updatedAt===receipt.at)notify(receipt.message+' saved online')}
-function old_removeItem(id){if(!confirm('Remove this title and its viewing records?'))return;delete db.items[id];db.deleted[id]=now();store();pushRecord(id);closeModal();render();notify('Title removed')}
+
 function poster(t){let url=safeUrl(t.poster);return url?`<img class="poster" src="${esc(url)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=poster>▶</span>'">`:`<span class="poster" aria-hidden="true">${t.type==='movie'?'▰':'▶'}</span>`}
 const navs=[['library','Library'],['discover','Search'],['history','History'],['statistics','Statistics'],['notepad','Notepad'],['calendar','Release calendar'],['alerts','Notifications'],['collections','Collections'],['recommend','Recommendations'],['global','Global search'],['trash','Recycle bin'],['settings','Settings']];let lastNavScroll=0,navScrollDirection=0,navScrollDistance=0,navHidden=false;
 function showMenuStrip(){navHidden=false;$('menuStrip').classList.remove('scroll-hidden')}
@@ -67,7 +136,7 @@ $('navigationDrawer').addEventListener('click',e=>{if(navBackdropStart&&outsideN
 function go(v){closeNavigation();cancelSearch();filtersExpanded=false;view=v;query='';render();showMenuStrip();window.scrollTo(0,0);lastNavScroll=0;navScrollDistance=0;navScrollDirection=0}
 function old_render(){$('nav').innerHTML=navs.map(([v,label])=>`<button class="${view===v?'active':''}" ${view===v?'aria-current="page"':''} onclick="go('${v}')"><span>${label}</span><span class="nav-chevron" aria-hidden="true">›</span></button>`).join('');$('currentSection').textContent=navs.find(([v])=>v===view)?.[1]||'Library';$('cloudState').textContent=cloudStatus();if(view==='library')renderLibrary();else if(view==='discover')renderDiscover();else if(view==='history')renderHistory();else if(view==='statistics')renderStatistics();else if(view==='notepad')renderNotepad();else renderSettings()}
 function old_cloudStatus(){if(navigator.onLine===false)return 'Offline — changes saved on this device';if(syncError)return 'Unable to save online — retrying automatically';return ''}
-function syncPanel(){const status=cloudStatus();if(!syncError&&navigator.onLine!==false)return '';return `<div class="panel" role="status" style="padding:10px 14px"><strong>${esc(status)}</strong>${syncError&&navigator.onLine!==false?`<p class="error">${esc(syncError)}. Your records remain on this device.${/permission/i.test(syncError)?' Check the Firebase database rules.':''}</p>`:''}</div>`}
+function syncPanel(){const status=cloudStatus();if(localSaveError)return '<div class="panel" role="alert"><strong>Local save failed</strong><p class="error">'+esc(localSaveError)+'</p></div>';if(!syncError&&navigator.onLine!==false)return '';return `<div class="panel" role="status" style="padding:10px 14px"><strong>${esc(status)}</strong>${syncError&&navigator.onLine!==false?`<p class="error">${esc(syncError)}. Your records remain on this device.${/permission/i.test(syncError)?' Check the Firebase database rules.':''}</p>`:''}</div>`}
 function updateSyncDisplay(){const n=$('cloudState');if(n)n.textContent=cloudStatus();const p=$('librarySync');if(p)p.innerHTML=syncPanel();const q=$('settingsSync');if(q)q.innerHTML=syncPanel();const nps=$('notepadSync');if(nps)nps.innerHTML=syncPanel();updateMovieCredentialStatus();updateWorkspaceSync()}
 function renderPageHeader(k,title,sub,action=''){$('headerAction').innerHTML=action;return `<h1 class="sr-only">${esc(title)}</h1>`}
 const libraryFilters=[
@@ -222,7 +291,7 @@ async function markTitleWatched(candidate,button){
       count=markReleasedEpisodes(t,stamp);
       if(!count)return notify('No additional released episodes to mark watched.');
     }
-    if(!recordUpdate(t,true))return;
+    if(!await recordUpdate(t,true))return;
     saveReceipt={id:t.id,at:db.items[t.id].updatedAt,message:t.type==='movie'?'Movie viewing history':'Episode progress'};
     if((view==='library'||view==='discover')&&query.trim()&&$('results')){
       refreshActiveSearchResults();
@@ -239,14 +308,14 @@ function resultHTML(t,own,i){
   const actions=m?'<button data-id="'+esc(m.id)+'" onclick="openDetail(this.dataset.id)">Open</button>'+(canBulkWatch(m)?watchedActionHTML(m,i,true):''):trashed?'<button onclick="go(\'trash\')">Restore from bin</button>':removed?'<span class="meta">Previously removed</span>':'<button class="primary" onclick="addResult('+Number(i)+',this)">Add to watchlist</button>'+watchedActionHTML(t,i,false);
   return '<div class="searchresult catalogue-result">'+poster(t)+'<div class="grow"><strong>'+esc(t.title)+'</strong><div class="meta">'+(t.type==='movie'?'Movie':'TV show')+' '+esc(t.year||'')+'</div><span class="catalogue-status status-'+(trashed||removed?'paused':s.cls)+'">'+esc(trashed?'In recycle bin':removed?'Previously removed':s.label)+'</span>'+(progress?'<div class="meta">'+progress.watched+'/'+progress.total+' episodes watched</div>':'')+'</div><div class="catalogue-result-actions">'+actions+'</div></div>';
 }
-async function addResult(i,b){let t=currentResults[i];if(!t)return;let m=match(t);if(m)return openDetail(m.id);b.disabled=true;b.textContent='Adding…';try{t={...t,seasons:{},addedAt:now(),rating:'',notes:'',status:'watchlist'};if(t.type==='tv')await fetchSeasons(t);if(t.type==='movie'&&t.source==='tmdb'&&movieCredential())try{const d=await tget('/movie/'+t.externalId);t.runtime=d.runtime||0;t.releaseDate=d.release_date||t.releaseDate||'';t.genres=(d.genres||[]).map(x=>x.name)}catch{}const existing=match(t);if(existing){b.disabled=false;b.textContent='Open';return openDetail(existing.id)}if(db.items[t.id]?.trashedAt||db.deleted[t.id]){b.disabled=false;b.textContent='Add to watchlist';notify('This title was previously removed. Check your recycle bin.');return}if(!saveNewTitle(t)){b.disabled=false;b.textContent='Add to watchlist'}}catch(e){notify('Could not load episodes. Try again or add manually.');b.disabled=false;b.textContent='Add'}}
+async function addResult(i,b){let t=currentResults[i];if(!t)return;let m=match(t);if(m)return openDetail(m.id);b.disabled=true;b.textContent='Adding…';try{t={...t,seasons:{},addedAt:now(),rating:'',notes:'',status:'watchlist'};if(t.type==='tv')await fetchSeasons(t);if(t.type==='movie'&&t.source==='tmdb'&&movieCredential())try{const d=await tget('/movie/'+t.externalId);t.runtime=d.runtime||0;t.releaseDate=d.release_date||t.releaseDate||'';t.genres=(d.genres||[]).map(x=>x.name)}catch{}const existing=match(t);if(existing){b.disabled=false;b.textContent='Open';return openDetail(existing.id)}if(db.items[t.id]?.trashedAt||db.deleted[t.id]){b.disabled=false;b.textContent='Add to watchlist';notify('This title was previously removed. Check your recycle bin.');return}if(!await saveNewTitle(t)){b.disabled=false;b.textContent='Add to watchlist'}}catch(e){notify('Could not load episodes. Try again or add manually.');b.disabled=false;b.textContent='Add'}}
 function applyCatalogue(t,show,list,premieres,trackNew=false){const old=t.seasons||{},map={},priorById=new Map(Object.values(old).flatMap(x=>x.episodes).map(e=>[e.id,e])),newIds=new Set(t.newEpisodeIds||[]),newSeasons=new Set(t.newSeasonNumbers||[]);for(const e of list){if(!Number.isInteger(e.season)||!Number.isInteger(e.number)||e.id==null)continue;const id='maze-ep-'+e.id,prior=priorById.get(id),s=map[e.season]||={number:e.season,episodes:[]};s.episodes.push({id,season:e.season,number:e.number,title:e.name||'Episode '+e.number,runtime:e.runtime||prior?.runtime||0,airdate:e.airdate||'',releaseUnknown:!e.airdate&&!prior?.watched&&(!prior||!!prior.releaseUnknown),watched:prior?.watched||null});if(trackNew&&!prior)newIds.add(id);if(trackNew&&!old[e.season])newSeasons.add(e.season)}for(const s of Object.values(old))for(const e of s.episodes)if(e.watched&&!Object.values(map).some(x=>x.episodes.some(y=>y.id===e.id)))(map[s.number]||={number:s.number,episodes:[]}).episodes.push(e);for(const s of Object.values(map))s.episodes.sort((a,b)=>a.number-b.number);t.seasons=map;if(show?.status)t.catalogStatus=show.status;if(show?.image?.medium)t.poster=show.image.medium;if(Array.isArray(show?.genres))t.genres=show.genres;if(show?.averageRuntime||show?.runtime)t.runtime=show.averageRuntime||show.runtime;if(premieres)t.seasonPremieres=premieres;t.newEpisodeIds=[...newIds].filter(id=>episodes(t).some(e=>e.id===id&&!e.watched));t.newSeasonNumbers=[...newSeasons].filter(n=>map[n]?.episodes.some(e=>!e.watched));return t}
 async function fetchSeasons(t){if(t.source!=='maze')return;const list=await getJSON('https://api.tvmaze.com/shows/'+t.externalId+'/episodes');if(!Array.isArray(list))throw Error('Invalid episode catalogue');applyCatalogue(t,null,list,null,false)}
 const CATALOGUE_CHECKS='watch-history-catalogue-checks-v1',CATALOGUE_INTERVAL=60*60*1000;
 let catalogueChecks={},catalogueBusy=false,catalogueTimer=null;const refreshingTitles=new Set();try{catalogueChecks=JSON.parse(localStorage.getItem(CATALOGUE_CHECKS)||'{}')||{}}catch(e){}
 function rememberCatalogue(id,delay=CATALOGUE_INTERVAL){catalogueChecks[id]=Date.now()+delay;try{localStorage.setItem(CATALOGUE_CHECKS,JSON.stringify(catalogueChecks))}catch(e){}}
-function queueCatalogue(delay=1200){if(catalogueTimer!==null||catalogueBusy||navigator.onLine===false||document.visibilityState==='hidden')return;catalogueTimer=setTimeout(()=>{catalogueTimer=null;refreshCatalogue()},delay)}
-async function updateCatalogue(id,force=false){if(refreshingTitles.has(id)||navigator.onLine===false)return false;const original=db.items[id];if(!original||disposableImportedTitle(original)||original.source!=='maze'||!original.externalId||(!force&&catalogueChecks[id]>Date.now()))return false;refreshingTitles.add(id);try{const base='https://api.tvmaze.com/shows/'+encodeURIComponent(original.externalId),show=await getJSON(base+'?embed=episodes'),list=show?._embedded?.episodes;if(!Array.isArray(list))throw Error('Episode list unavailable');let premieres=null;try{let seasons=await getJSON(base+'/seasons');if(Array.isArray(seasons))premieres=Object.fromEntries(seasons.filter(s=>Number.isInteger(s.number)&&s.premiereDate).map(s=>[s.number,s.premiereDate]))}catch(e){/* episode dates remain available if season endpoint fails */}const latest=db.items[id];if(!latest||latest.externalId!==original.externalId)return false;if(!list.length&&episodes(latest).length)throw Error('Empty catalogue, keeping existing episodes');const next=copyTitle(id);applyCatalogue(next,show,list,premieres,true);if(JSON.stringify(next)!==JSON.stringify(latest)){next.updatedAt=now();db.items[id]=next;if(!store()){db.items[id]=latest;throw Error('Unable to save catalogue')}pushRecord(id);if(view==='library'&&$('cards')&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary()}rememberCatalogue(id);checkReleaseAlerts();return true}catch(e){rememberCatalogue(id,/429/.test(e.message)?60000:5*60000);return false}finally{refreshingTitles.delete(id)}}
+function queueCatalogue(delay=1200){if(!storageReady||catalogueTimer!==null||catalogueBusy||navigator.onLine===false||document.visibilityState==='hidden')return;catalogueTimer=setTimeout(()=>{catalogueTimer=null;refreshCatalogue()},delay)}
+async function updateCatalogue(id,force=false){if(refreshingTitles.has(id)||navigator.onLine===false)return false;const original=db.items[id];if(!original||disposableImportedTitle(original)||original.source!=='maze'||!original.externalId||(!force&&catalogueChecks[id]>Date.now()))return false;refreshingTitles.add(id);try{const base='https://api.tvmaze.com/shows/'+encodeURIComponent(original.externalId),show=await getJSON(base+'?embed=episodes'),list=show?._embedded?.episodes;if(!Array.isArray(list))throw Error('Episode list unavailable');let premieres=null;try{let seasons=await getJSON(base+'/seasons');if(Array.isArray(seasons))premieres=Object.fromEntries(seasons.filter(s=>Number.isInteger(s.number)&&s.premiereDate).map(s=>[s.number,s.premiereDate]))}catch(e){/* episode dates remain available if season endpoint fails */}const latest=db.items[id];if(!latest||latest.externalId!==original.externalId)return false;if(!list.length&&episodes(latest).length)throw Error('Empty catalogue, keeping existing episodes');const next=copyTitle(id);applyCatalogue(next,show,list,premieres,true);if(JSON.stringify(next)!==JSON.stringify(latest)){if(!await recordUpdate(next,true))throw Error('Unable to save catalogue');if(view==='library'&&$('cards')&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary()}rememberCatalogue(id);checkReleaseAlerts();return true}catch(e){rememberCatalogue(id,/429/.test(e.message)?60000:5*60000);return false}finally{refreshingTitles.delete(id)}}
 async function refreshCatalogue(){if(catalogueBusy||repairBusy||navigator.onLine===false||document.visibilityState==='hidden')return;catalogueBusy=true;try{const ids=all().filter(t=>t.source==='maze'&&!disposableImportedTitle(t)&&(!catalogueChecks[t.id]||catalogueChecks[t.id]<=Date.now())).map(t=>t.id);for(const id of ids){if(repairBusy||navigator.onLine===false||document.visibilityState==='hidden')break;await updateCatalogue(id);await new Promise(resolve=>setTimeout(resolve,1200))}}finally{catalogueBusy=false}}
 
 function modal(title,html){$('modalTitle').textContent=title;$('modalBody').innerHTML=html;if(!$('modal').open)$('modal').showModal()}
@@ -259,9 +328,9 @@ $('modal').addEventListener('click',e=>{if(backdropStart&&outsideDialog(e))close
 function manual(){activeId=null;modal('Add a title',`<form id="manualForm"><div class="field"><label for="mtitle">Title</label><input id="mtitle" value="${esc(query)}" required></div><div class="formgrid"><div class="field"><label for="mtype">Type</label><select id="mtype" onchange="$('manualSeason').classList.toggle('hidden',this.value==='movie')"><option value="tv">TV show</option><option value="movie">Movie</option></select></div><div class="field"><label for="myear">Release year (optional)</label><input id="myear" type="number" min="1880" max="2200"></div></div><div id="manualSeason" class="field"><label for="mcounts">Episode count per season (optional)</label><input id="mcounts" placeholder="e.g. 10, 8, 12"><small>Season 1: 10 episodes, Season 2: 8, Season 3: 12. Add or edit seasons later.</small></div><button class="primary" type="submit">Save title</button></form>`);$('manualForm').onsubmit=e=>{e.preventDefault();let t={id:'manual-'+uid(),source:'manual',title:$('mtitle').value.trim(),type:$('mtype').value,year:$('myear').value,seasons:{},addedAt:now(),aliases:[],notes:'',rating:'',status:'watchlist'};if(!t.title)return;let existing=match(t);if(existing){openDetail(existing.id);notify('Already in your library');return}if(t.type==='tv'&&$('mcounts').value.trim()){let nums=$('mcounts').value.split(',').map(x=>Number(x.trim()));if(nums.some(x=>!Number.isInteger(x)||x<1||x>500)||nums.length>100){notify('Enter valid episode counts (1–500 per season)');return}nums.forEach((n,i)=>makeSeason(t,i+1,n))}saveNewTitle(t)}}
 function makeSeason(t,n,count){let prev=t.seasons[n]?.episodes||[];if(prev.slice(count).some(e=>e.watched)&&!confirm('Reducing the episode count removes watched records beyond that count. Continue?'))return false;t.seasons[n]={number:n,episodes:Array.from({length:count},(_,i)=>prev[i]||{id:'manual-'+uid(),season:n,number:i+1,title:'Episode '+(i+1),airdate:'',watched:null})};return true}
 let addingTitleId=null;
-function saveNewTitle(t){const previousView=view,previousQuery=query,previousFilter=filter;view='library';query='';filter='all';filtersExpanded=false;if(!save(t,{close:false,message:'Title'})){view=previousView;query=previousQuery;filter=previousFilter;return false}addingTitleId=t.id;openDetail(t.id);notify('Title saved. You can now log your viewing progress.');return true}
+async function saveNewTitle(t){const previousView=view,previousQuery=query,previousFilter=filter;view='library';query='';filter='all';filtersExpanded=false;if(!await save(t,{close:false,message:'Title'})){view=previousView;query=previousQuery;filter=previousFilter;return false}addingTitleId=t.id;openDetail(t.id);notify('Title saved. You can now log your viewing progress.');return true}
 function openDetail(id){if(addingTitleId&&addingTitleId!==id)addingTitleId=null;activeId=id;renderDetail(id)}
-function saveViewingEdit(t,message){const adding=addingTitleId===t.id;if(!save(t,{close:!adding,message}))return false;if(adding){openDetail(t.id);notify(message+' saved on this device')}return true}
+async function saveViewingEdit(t,message){const adding=addingTitleId===t.id;if(!await save(t,{close:!adding,message}))return false;if(adding){openDetail(t.id);notify(message+' saved on this device')}return true}
 function old_renderDetail(id,preserve=false){let t=db.items[id];if(!t)return closeModal();let i=info(t),opened=preserve?[...$('modalBody').querySelectorAll('details[open]')].map(x=>x.dataset.season):[],scroll=preserve?$('modal').scrollTop:0,bodyScroll=preserve?$('modalBody').scrollTop:0,draft=preserve?Object.fromEntries(['drating','dstatus','dnotes','dalias'].filter(k=>$(k)).map(k=>[k,$(k).value])):{};let seasons=Object.values(t.seasons||{}).sort((a,b)=>a.number-b.number);modal(addingTitleId===id?'Log viewing progress':'Viewing details',`<div class="detailhero">${poster(t)}<div class="grow"><h2>${esc(t.title)}</h2><div class="meta">${t.type==='tv'?'TV show':'Movie'} ${esc(t.year||'')} ${t.catalogStatus?' · '+esc(t.catalogStatus):''}</div><span class="tag">${i.status}</span>${t.type==='tv'?releaseHTML(i):''}<div class="meta">${i.last?'Last watched: '+esc(dateText(i.last)):i.started?'Watched · date unknown':'Not watched yet'}</div>${t.type==='tv'?`<div class="meta">${i.complete} of ${i.seasons} seasons complete · ${i.watched} of ${i.total} episodes</div><div class="bar"><i style="width:${i.total?i.watched/i.total*100:0}%"></i></div>`:''}</div></div>${addingTitleId===id?`<div class="panel add-progress-hint"><strong>Title added to your library</strong><p>${t.type==='tv'?'Use Watched all episodes to log every released episode at once, or expand a season for individual progress.':'Mark the movie watched if you have already seen it.'} Progress saves automatically. Close this window when finished, or save personal details below.</p></div>`:''}${i.next&&i.started?`<div class="panel"><strong>Continue watching</strong><p>Season ${i.next.season}, Episode ${i.next.number} · ${esc(i.next.title)}</p><button class="primary" onclick="toggleEpisode('${esc(id)}','${esc(i.next.id)}',true)">Mark episode watched</button></div>`:''}${t.type==='movie'?`<div class="section"><button class="primary" onclick="toggleMovie('${esc(id)}')">${t.movieWatched?'Mark unwatched':'Mark watched now'}</button> <button onclick="editDate('${esc(id)}','movie')">${t.movieWatched?'Edit viewing date':'Log past viewing'}</button></div>`:`<div class="section split"><h3>Seasons & episodes</h3>${t.source==='maze'?`<button class="ghost" onclick="refreshTitle('${esc(id)}',this)">Refresh</button>`:`<button class="ghost" onclick="seasonEditor('${esc(id)}')">+ Season / edit</button>`}</div>${seasons.length?seasons.map(s=>seasonHTML(t,s,opened)).join(''):'<p class="notice">No episodes yet. Add a season to start tracking.</p>'}${i.upcoming?`<p class="notice">${i.upcoming} upcoming episode(s) listed in the catalogue.</p>`:''}`}<div class="section"><h3>Personal details</h3><div class="formgrid"><div class="field"><label for="drating">Rating / 10</label><input id="drating" type="number" min="0" max="10" step="0.5" value="${esc(t.rating??'')}"></div><div class="field"><label for="dstatus">Library status</label><select id="dstatus"><option value="watchlist" ${!['paused','dropped'].includes(t.status)?'selected':''}>Automatic</option><option value="paused" ${t.status==='paused'?'selected':''}>On hold</option><option value="dropped" ${t.status==='dropped'?'selected':''}>Dropped</option></select></div><div class="field full"><label for="dnotes">Notes</label><textarea id="dnotes" rows="3" placeholder="What did you think?">${esc(t.notes||'')}</textarea></div><div class="field full"><label for="dalias">Alternate titles (comma-separated)</label><input id="dalias" value="${esc((t.aliases||[]).join(', '))}"></div></div><div class="row"><button class="primary" onclick="saveDetails('${esc(id)}')" >${addingTitleId===id?'Save details & finish':'Save details'}</button><button class="danger ghost" onclick="removeItem('${esc(id)}')">Remove title</button>${safeUrl(t.sourceUrl)?`<a class="tiny" href="${esc(safeUrl(t.sourceUrl))}" target="_blank" rel="noopener">Catalogue source</a>`:''}</div></div>`);$('modal').scrollTop=scroll;$('modalBody').scrollTop=bodyScroll;for(const [k,v] of Object.entries(draft))if($(k))$(k).value=v}
 function seasonHTML(t,s,opened){let w=s.episodes.filter(e=>e.watched).length,tot=s.episodes.length,a=s.episodes.filter(available).length;return `<details class="season" data-season="${s.number}" ${opened.includes(String(s.number))?'open':''}><summary><div class="grow"><strong>Season ${s.number}</strong><div class="meta">${w} of ${tot} episodes watched${a<tot?' · '+(tot-a)+' upcoming':''}</div></div><span class="tag ${w===tot&&tot?'':'neutral'}">${w===tot&&tot?'Watched':w?'In progress':'Not watched'}</span></summary><div class="seasonbody"><div class="row"><button class="primary" onclick="markSeason('${esc(t.id)}',${s.number},true)">Mark released episodes watched</button><button class="ghost" onclick="seasonDate('${esc(t.id)}',${s.number})">Past date</button>${w?`<button class="ghost" onclick="markSeason('${esc(t.id)}',${s.number},false)">Clear season</button>`:''}</div>${s.episodes.sort((a,b)=>a.number-b.number).map(e=>`<div class="episode"><input type="checkbox" aria-label="Mark season ${e.season} episode ${e.number} watched" ${e.watched?'checked':''} ${!available(e)&&!e.watched?'disabled':''} onchange="toggleEpisode('${esc(t.id)}','${esc(e.id)}',this.checked)"><div class="grow"><strong>E${String(e.number).padStart(2,'0')} · ${esc(e.title)}</strong><div class="meta">${e.watched?esc(dateText(e.watched.at)):!available(e)?'Upcoming · '+(e.airdate?esc(e.airdate):'Date not announced'):e.airdate?'Aired '+esc(e.airdate):'Not watched'}</div></div>${available(e)||e.watched?`<button class="ghost" onclick="editDate('${esc(t.id)}','${esc(e.id)}')">${e.watched?'Edit date':'Date'}</button>`:''}</div>`).join('')}</div></details>`}
 function toggleEpisode(id,eid,on){let t=copyTitle(id),e=episodes(t).find(e=>e.id===eid);if(!e)return;e.watched=on?{at:now()}:null;save(t,{close:false,message:'Episode progress'})}
@@ -375,67 +444,72 @@ function old_renameNoteCategory(id){
   modal('Rename category',`<form id="categoryForm"><div class="field"><label for="categoryName">Category name</label><input id="categoryName" maxlength="80" value="${esc(db.items[id].title)}" required></div><div class="row"><button class="primary" type="submit">Save name</button><button type="button" class="ghost" onclick="manageNoteCategories()">Cancel</button></div></form>`);
   $('categoryForm').onsubmit=e=>{e.preventDefault();if(db.items[id]?.updatedAt!==base){notify('Category changed on another device. Reopen it to try again.');return}saveNoteCategory(id,$('categoryName').value)};
 }
-function old_saveNoteCategory(id,value){
-  const title=String(value||'').trim();
-  if(!title||title.length>80){notify('Enter a category name, up to 80 characters');return false}
-  const key=title.toLocaleLowerCase();
-  if(['all notes','uncategorized'].includes(key)||allNoteCategories().some(c=>c.id!==id&&c.title.toLocaleLowerCase()===key)){notify('That category name is already in use');return false}
-  if(id&&!validNoteCategory(id)){notify('Category no longer exists');return false}
-  id=id||'note-category-'+uid();
-  const previous=db.items[id],deleted=db.deleted[id];
-  const t={id,type:'note-category',title,addedAt:previous?.addedAt||now(),updatedAt:now()};
-  db.items[id]=t;delete db.deleted[id];
-  if(!store()){if(previous)db.items[id]=previous;else delete db.items[id];if(deleted)db.deleted[id]=deleted;return false}
-  pushRecord(id);renderNoteList();manageNoteCategories();notify('Category saved on this device');return true;
-}
-function deleteNoteCategory(id){
+
+async function deleteNoteCategory(id){
   if(!validNoteCategory(id)||!confirm('Delete this category? Its notes will remain under Uncategorized.'))return false;
-  const previous=db.items[id],deleted=db.deleted[id];
-  delete db.items[id];db.deleted[id]=now();
-  if(!store()){db.items[id]=previous;if(deleted)db.deleted[id]=deleted;else delete db.deleted[id];return false}
+  if(!await deleteLocalRecord(id,db.items[id]))return false;
   if(noteCategoryFilter===id)noteCategoryFilter='';
-  pushRecord(id);renderNoteList();manageNoteCategories();notify('Category deleted. Notes kept.');return true;
+  renderNoteList();manageNoteCategories();notify('Category deleted. Notes kept.');return true;
 }
-function old_editNote(id){
-  const existing=id?db.items[id]:null;if(id&&existing?.type!=='note'){notify('Note no longer exists');return}
-  activeId=null;const noteId=id||'note-'+uid(),base=existing?.updatedAt||'',category=existing?noteCategoryId(existing):validNoteCategory(noteCategoryFilter)?noteCategoryFilter:'';
-  const opts=[{id:'',title:'Uncategorized'},...allNoteCategories()].map(c=>`<option value="${esc(c.id)}" ${c.id===category?'selected':''}>${esc(c.title)}</option>`).join('');
-  modal(existing?'Edit note':'New note',`<form id="noteForm" class="np-note-form"><div class="field"><label for="noteTitle">Title (optional)</label><input id="noteTitle" maxlength="200" placeholder="Untitled note" value="${esc(existing?.title||'')}"></div><div class="field"><label for="noteCategory">Category</label><select id="noteCategory">${opts}</select></div><div class="field"><label for="noteText">Your note</label><textarea id="noteText" class="note-editor" maxlength="100000" rows="15" placeholder="Start writing here…">${esc(existing?.text||'')}</textarea><div class="meta" id="noteCount"></div></div><div class="row np-editor-actions"><button class="primary" type="submit">Save note</button>${existing?`<button type="button" class="danger ghost" data-note="${esc(noteId)}" onclick="deleteNote(this.dataset.note)">Delete note</button>`:''}<button type="button" class="ghost" onclick="closeModal()">Cancel</button></div></form>`);
-  const count=()=>{$('noteCount').textContent=$('noteText').value.length.toLocaleString()+' characters'};$('noteText').addEventListener('input',count);count();$('noteForm').onsubmit=e=>{e.preventDefault();saveNote(noteId,base)};
-}
-function saveNote(id,base){
-  const title=$('noteTitle').value.trim()||'Untitled note',text=$('noteText').value,selected=$('noteCategory').value,categoryId=validNoteCategory(selected)?selected:'',previous=db.items[id],deleted=db.deleted[id];
-  if(!text.trim()&&title==='Untitled note'){notify('Write something before saving');return false}
-  if(title.length>200||text.length>100000){notify('Note is too long');return false}
-  if((previous?.updatedAt||'')!==base||deleted&&(!base||deleted>base)){if(!confirm('This note changed on another device. Save your edited version as a new note instead?'))return false;id='note-'+uid();return persistNote(id,title,text,categoryId,null,null)}
-  return persistNote(id,title,text,categoryId,previous,deleted);
-}
-function persistNote(id,title,text,categoryId,previous,deleted){
-  const t={...previous,id,type:'note',title,text,categoryId,addedAt:previous?.addedAt||now(),updatedAt:now()};db.items[id]=t;delete db.deleted[id];
-  if(!store()){if(previous)db.items[id]=previous;else delete db.items[id];if(deleted)db.deleted[id]=deleted;return false}
-  closeModal();view='notepad';noteQuery='';if(noteCategoryFilter!=='all')noteCategoryFilter=noteCategoryId(t);saveReceipt={id,at:t.updatedAt,message:'Note'};pushRecord(id);render();notify('Note saved on this device');return true;
-}
-function old_deleteNote(id){const previous=db.items[id];if(previous?.type!=='note'||!confirm('Delete this note from all devices?'))return;const deleted=db.deleted[id];delete db.items[id];db.deleted[id]=now();if(!store()){db.items[id]=previous;if(deleted)db.deleted[id]=deleted;else delete db.deleted[id];return}closeModal();pushRecord(id);render();notify('Note deleted')}
 function old_renderSettings(){$('main').innerHTML=renderPageHeader('Preferences','Settings','Manage your library and backups.')+`<div id="settingsSync">${syncPanel()}</div><div class="panel"><h3>Library access</h3><p class="muted">Your library is public. Anyone with access can view or change its records. Avoid private notes and keep backups.</p></div><div class="panel"><h3>Movie catalogue</h3><p class="muted">Save a TMDB API key or read access token once to enable movie search on every device. The key will be publicly readable in Firebase.</p><div class="field"><label for="tmdbKey">TMDB credential</label><input id="tmdbKey" type="password" value="${esc(db.items[TMDB_SHARED_ID]?.credential?'':movieCredential())}" placeholder="Paste TMDB key or read access token" autocomplete="off"></div><button class="primary" onclick="saveSharedMovieCredential()">Save key for all devices</button><p class="notice" id="tmdbSharedStatus" role="status"></p><p class="notice">This product uses the TMDB API but is not endorsed or certified by TMDB. TV metadata provided by <a href="https://www.tvmaze.com/" target="_blank" rel="noopener">TVmaze</a> (CC BY-SA).</p></div><div class="panel"><h3>Backup and restore</h3><p class="muted">Download your complete library, including season progress, timestamps and Notepad entries. Import merges records by title ID and latest modification.</p><div class="settingbuttons"><button class="primary" onclick="exportData()">Export JSON</button><button onclick="$('fileInput').click()">Import JSON</button></div></div><div class="panel"><h3>Install on your phone</h3><p class="muted">Open the hosted website in Chrome and use Add to Home screen or Install app.</p><button onclick="installApp()">Install app</button></div>`;updateMovieCredentialStatus()}
 function saveConfig(){try{localStorage.setItem(CONFIG,JSON.stringify(config));return true}catch(e){notify('Settings could not be saved on this device');return false}}function exportData(){let a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify({version:1,...db,items:Object.fromEntries(Object.entries(db.items).filter(([id])=>id!==TMDB_SHARED_ID)),deleted:Object.fromEntries(Object.entries(db.deleted).filter(([id])=>id!==TMDB_SHARED_ID))},null,2)],{type:'application/json'}));a.href=url;a.download='watch-history-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 function validRecord(t,id){if(id===CATALOGUE_REPAIR_ID)return repairRecordValid(t,id);if(id===EXTRA_IMPORT_ID)return t?.id===id&&t.type==='watchlist-import'&&t.title==='Recent 100-title watchlist import'&&t.batch==='recent100-v37'&&typeof t.updatedAt==='string';if(t?.type==='collection')return t.id===id&&/^collection-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.length>0&&t.title.length<=80&&typeof t.updatedAt==='string';if(id===TMDB_SHARED_ID)return t?.id===id&&t.type==='catalogue-config'&&t.title==='Shared movie catalogue settings'&&typeof t.credential==='string'&&t.credential.length>0&&t.credential.length<=2048&&/^(?:[a-fA-F0-9]{32}|[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.test(t.credential)&&typeof t.updatedAt==='string';if(t?.type==='note-category')return t.id===id&&/^note-category-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.trim().length>0&&t.title.length<=80&&typeof t.updatedAt==='string';if(t?.type==='note')return t.id===id&&/^note-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.length<=200&&typeof t.text==='string'&&t.text.length<=100000&&typeof t.updatedAt==='string';return t&&t.id===id&&/^[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&['tv','movie'].includes(t.type)&&t.seasons&&typeof t.seasons==='object'&&Object.values(t.seasons).every(s=>Number.isInteger(s.number)&&Array.isArray(s.episodes)&&s.episodes.every(e=>typeof e.id==='string'&&/^[a-zA-Z0-9_-]+$/.test(e.id)&&Number.isInteger(e.number)&&Number.isInteger(e.season)))}
-function mergeRecord(id,t,deleted){const oldKey=id===TMDB_SHARED_ID?movieCredential():null;const pending=db.items[id]?.recentSeedPending;if(pending){if(deleted){delete db.items[id];db.deleted[id]=deleted;return true}if(t&&!t.recentSeedPending&&validRecord(t,id)){db.items[id]=t;delete db.deleted[id];return true}}let local=db.items[id]?.updatedAt||db.deleted[id]||'',remote=deleted||t?.updatedAt||'';if(remote>local){if(deleted){delete db.items[id];db.deleted[id]=deleted}else if(validRecord(t,id)){db.items[id]=t;delete db.deleted[id]}else return false;if(id===TMDB_SHARED_ID)refreshMovieCredential(oldKey);return true}return false}
-$('fileInput').onchange=async e=>{try{let f=e.target.files[0];if(!f)return;let obj=JSON.parse(await f.text());if(obj.version!==1||!obj.items||typeof obj.items!=='object')throw Error('Invalid backup');if(!confirm('Merge this backup into your library?'))return;for(let [id,t] of Object.entries(obj.items))if(id!==TMDB_SHARED_ID&&validRecord(t,id)&&mergeRecord(id,t,null))pushRecord(id);for(let [id,d] of Object.entries(obj.deleted||{}))if(id!==TMDB_SHARED_ID&&typeof d==='string'&&/^[a-zA-Z0-9_-]+$/.test(id)&&mergeRecord(id,null,d))pushRecord(id);store();render();notify('Backup merged')}catch(err){notify('Could not import this backup')}finally{e.target.value=''}};
+function mergeRecord(id,t,deleted){
+  const pending=db.items[id]?.recentSeedPending;
+  if(pending){if(deleted){delete db.items[id];db.deleted[id]=deleted;return true}if(t&&!t.recentSeedPending&&validRecord(t,id)){db.items[id]=t;delete db.deleted[id];return true}}
+  const local=db.items[id]?.updatedAt||db.deleted[id]||'',remote=deleted||t?.updatedAt||'';
+  if(remote>local){if(deleted){delete db.items[id];db.deleted[id]=deleted}else if(validRecord(t,id)){db.items[id]=t;delete db.deleted[id]}else return false;return true}return false;
+}
+$('fileInput').onchange=async e=>{
+  try{const f=e.target.files[0];if(!f)return;
+    const obj=JSON.parse(await f.text());if(obj.version!==1||!obj.items||typeof obj.items!=='object')throw Error('Invalid backup');
+    if(!confirm('Merge this backup into your library?'))return;
+    const result=await mutateLibrary(()=>{
+      for(const [id,t] of Object.entries(obj.items))if(id!==TMDB_SHARED_ID&&validRecord(t,id))mergeRecord(id,t,null);
+      for(const [id,d] of Object.entries(obj.deleted||{}))if(id!==TMDB_SHARED_ID&&typeof d==='string'&&/^[a-zA-Z0-9_-]+$/.test(id))mergeRecord(id,null,d);
+    });
+    if(result.ok){scheduleSync(0);render();notify('Backup merged')}
+  }catch(err){notify('Could not import this backup')}finally{e.target.value=''}
+};
+
 const SHARED_COLLECTION='publicWatchHistory';
 let syncRequested=true,syncTimer=null,retryDelay=2000,cloudStarting=false;
 function recordTime(x){return x?.deletedAt||x?.item?.updatedAt||''}
 function localRecord(id){return db.items[id]?{item:db.items[id],deletedAt:null}:db.deleted[id]?{item:null,deletedAt:db.deleted[id]}:null}
-function scheduleSync(delay=250){syncRequested=true;syncVerified=false;updateSyncDisplay();if(syncTimer!==null)clearTimeout(syncTimer);if(navigator.onLine===false){syncTimer=null;return}syncTimer=setTimeout(()=>{syncTimer=null;syncNow()},delay)}
+function scheduleSync(delay=250){syncRequested=true;if(!storageReady)return;syncVerified=false;updateSyncDisplay();if(syncTimer!==null)clearTimeout(syncTimer);if(navigator.onLine===false){syncTimer=null;return}syncTimer=setTimeout(()=>{syncTimer=null;syncNow()},delay)}
 function retrySync(){scheduleSync(retryDelay);retryDelay=Math.min(retryDelay*2,60000)}
 function old_repaintRemote(){if(view==='library'||view==='history'||view==='statistics')render();else if(view==='notepad')renderNoteList();else updateSyncDisplay();if(activeId&&!db.items[activeId])closeModal();checkReleaseAlerts()}
-async function writeShared(id){const fs=cloud.fs,ref=fs.doc(cloud.f,SHARED_COLLECTION,id);const result=await fs.runTransaction(cloud.f,async tx=>{const snap=await tx.get(ref),remote=snap.exists()?snap.data():null,local=localRecord(id);if(local?.item?.recentSeedPending){if(remote)return remote;const item={...local.item,updatedAt:now()};delete item.recentSeedPending;const payload={item:JSON.parse(JSON.stringify(item)),deletedAt:null};tx.set(ref,payload);return payload}if(local&&recordTime(local)>recordTime(remote)){const payload=JSON.parse(JSON.stringify(local));tx.set(ref,payload);return payload}return remote});return result?mergeRecord(id,result.item,result.deletedAt):false}
-function watchShared(){if(unsub)return;const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION);unsub=fs.onSnapshot(col,{includeMetadataChanges:true},s=>{let changed=false;s.forEach(d=>{let x=d.data();changed=mergeRecord(d.id,x.item,x.deletedAt)||changed});if(s.metadata.fromCache)syncVerified=false;else{changed=reconcileRecentSeeds()||changed;if(!syncBusy&&!syncRequested&&!s.metadata.hasPendingWrites&&!syncError&&syncLast)syncVerified=true}if(changed){store();repaintRemote();queueCatalogue()}else updateSyncDisplay()},err=>{syncError=err.message;syncVerified=false;unsub=null;retrySync()})}
-async function syncNow(){if(navigator.onLine===false||syncBusy)return;if(!cloud){await initCloud();return}syncBusy=true;syncRequested=false;syncVerified=false;updateSyncDisplay();let changed=false,failed=false;try{const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION),snap=await fs.getDocsFromServer(col),remote=new Map();snap.forEach(d=>{const x=d.data();remote.set(d.id,x);changed=mergeRecord(d.id,x.item,x.deletedAt)||changed});changed=reconcileRecentSeeds()||changed;if(changed&&!store())throw Error('Unable to save imported library locally');const ids=[...new Set([...Object.keys(db.items),...Object.keys(db.deleted)])];for(const id of ids)if(!disposableImportedTitle(db.items[id])&&(db.items[id]?.recentSeedPending||recordTime(localRecord(id))>recordTime(remote.get(id))))changed=(await writeShared(id))||changed;if(changed&&!store())throw Error('Unable to save import confirmation locally');syncVerified=!syncRequested;syncLast=now();syncError='';retryDelay=2000;watchShared();confirmSaveReceipt();queueCatalogue()}catch(e){failed=true;syncError=e.message||String(e);syncVerified=false;if(changed)store()}finally{syncBusy=false;if(changed)repaintRemote();if(failed)retrySync();else if(syncRequested)scheduleSync(0);else{updateSyncDisplay();automaticBackup();runCatalogueRepair()}}}
-async function initCloud(){if(cloudStarting||cloud||navigator.onLine===false)return;cloudStarting=true;try{const base='https://www.gstatic.com/firebasejs/12.0.0/';const [app,fs]=await Promise.all([import(base+'firebase-app.js'),import(base+'firebase-firestore.js')]);const instance=app.getApps().find(a=>a.name==='watch-history-public')||app.initializeApp(config.firebase,'watch-history-public');cloud={fs,f:fs.getFirestore(instance)};scheduleSync(0)}catch(e){syncError=e.message;retrySync()}finally{cloudStarting=false;updateSyncDisplay()}}
+async function writeShared(id){const fs=cloud.fs,ref=fs.doc(cloud.f,SHARED_COLLECTION,id);const result=await fs.runTransaction(cloud.f,async tx=>{const snap=await tx.get(ref),remote=snap.exists()?snap.data():null,local=localRecord(id);if(local?.item?.recentSeedPending){if(remote)return remote;const item={...local.item,updatedAt:now()};delete item.recentSeedPending;const payload={item:JSON.parse(JSON.stringify(item)),deletedAt:null};tx.set(ref,payload);return payload}if(local&&recordTime(local)>recordTime(remote)){const payload=JSON.parse(JSON.stringify(local));tx.set(ref,payload);return payload}return remote});if(!result)return false;const saved=await mutateLibrary(()=>mergeRecord(id,result.item,result.deletedAt));if(!saved.ok)throw Error(saved.error);return saved.changed}
+function watchShared(){
+  if(unsub)return;const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION);
+  unsub=fs.onSnapshot(col,{includeMetadataChanges:true},async snapshot=>{
+    const saved=await mutateLibrary(()=>{snapshot.forEach(d=>{const x=d.data();mergeRecord(d.id,x.item,x.deletedAt)});if(!snapshot.metadata.fromCache)reconcileRecentSeeds()});
+    if(!saved.ok){syncVerified=false;syncError='Local database could not save the online updates';retrySync();return}
+    if(snapshot.metadata.fromCache)syncVerified=false;
+    else if(!syncBusy&&!syncRequested&&!snapshot.metadata.hasPendingWrites&&!syncError&&syncLast)syncVerified=true;
+    if(saved.changed){repaintRemote();queueCatalogue()}else updateSyncDisplay()
+  },err=>{syncError=err.message;syncVerified=false;unsub=null;retrySync()})
+}
+async function syncNow(){
+  if(!storageReady||navigator.onLine===false||syncBusy)return;
+  if(!cloud){await initCloud();return}
+  syncBusy=true;syncRequested=false;syncVerified=false;updateSyncDisplay();let changed=false,failed=false;
+  try{
+    const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION),snap=await fs.getDocsFromServer(col),remote=new Map();
+    const merged=await mutateLibrary(()=>{snap.forEach(d=>{const x=d.data();remote.set(d.id,x);mergeRecord(d.id,x.item,x.deletedAt)});reconcileRecentSeeds()});
+    if(!merged.ok)throw Error(merged.error);changed=merged.changed;
+    const ids=[...new Set([...Object.keys(db.items),...Object.keys(db.deleted)])];
+    for(const id of ids)if(!disposableImportedTitle(db.items[id])&&(db.items[id]?.recentSeedPending||recordTime(localRecord(id))>recordTime(remote.get(id))))changed=(await writeShared(id))||changed;
+    syncVerified=!syncRequested;syncLast=now();syncError='';retryDelay=2000;watchShared();confirmSaveReceipt();queueCatalogue()
+  }catch(e){failed=true;syncError=e.message||String(e);syncVerified=false}
+  finally{syncBusy=false;if(changed)repaintRemote();if(failed)retrySync();else if(syncRequested)scheduleSync(0);else{updateSyncDisplay();automaticBackup();runCatalogueRepair()}}
+}
+
+async function initCloud(){if(!storageReady||cloudStarting||cloud||navigator.onLine===false)return;cloudStarting=true;try{const base='https://www.gstatic.com/firebasejs/12.0.0/';const [app,fs]=await Promise.all([import(base+'firebase-app.js'),import(base+'firebase-firestore.js')]);const instance=app.getApps().find(a=>a.name==='watch-history-public')||app.initializeApp(config.firebase,'watch-history-public');cloud={fs,f:fs.getFirestore(instance)};scheduleSync(0)}catch(e){syncError=e.message;retrySync()}finally{cloudStarting=false;updateSyncDisplay()}}
 function pushRecord(id){scheduleSync();queueCatalogue()}
 window.addEventListener('online',()=>{scheduleSync(0);queueCatalogue(0)});
 window.addEventListener('offline',()=>{syncVerified=false;syncRequested=true;updateSyncDisplay()});
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){scheduleSync(0);queueCatalogue(0);if(view==='library'&&!$('modal').open&&!query.trim())renderLibrary();checkReleaseAlerts()}});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&storageReady){reloadLocalRecords();scheduleSync(0);queueCatalogue(0);if(view==='library'&&!$('modal').open&&!query.trim())renderLibrary();checkReleaseAlerts()}});
 const RELEASE_ALERT_KEY='watch-history-release-alerts-v1';let releaseAlertSeen={};try{releaseAlertSeen=JSON.parse(localStorage.getItem(RELEASE_ALERT_KEY)||'{}')||{}}catch(e){}if(typeof releaseAlertSeen!=='object'||Array.isArray(releaseAlertSeen))releaseAlertSeen={};
 function checkReleaseAlerts(){if(document.visibilityState==='hidden'||$('modal').open||$('navigationDrawer').open)return;const fresh=[];for(const t of all()){if(t.type!=='tv')continue;const i=info(t),ids=i.newReleaseIds||[],previous=new Set(Array.isArray(releaseAlertSeen[t.id])?releaseAlertSeen[t.id]:[]),added=ids.filter(id=>!previous.has(id));if(!added.length)continue;fresh.push({t,count:added.length});releaseAlertSeen[t.id]=[...new Set([...previous,...added])]}if(!fresh.length)return;try{localStorage.setItem(RELEASE_ALERT_KEY,JSON.stringify(releaseAlertSeen))}catch(e){}const total=fresh.reduce((n,x)=>n+x.count,0);notify(fresh.length===1?fresh[0].t.title+' · '+total+' new episode'+(total===1?'':'s')+' available':fresh.length+' shows have new releases · '+total+' new episodes')}
 const UPGRADE_CSS="\n.up-sync{margin-left:auto;font-size:11px;color:var(--muted);white-space:nowrap}.up-sync[data-state=ok]{color:var(--accent)}.up-sync+.header-action{margin-left:0}.up-library-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}.up-library-controls select{width:auto;max-width:100%}.up-size{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}.up-size input{width:100px;padding:0;accent-color:var(--accent)}.up-title-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px;margin:12px 0}.up-title-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;min-width:0;overflow:hidden;display:flex;flex-direction:column}.up-title-open{display:flex;gap:12px;text-align:left;align-items:flex-start;padding:12px;width:100%;background:transparent;border:0;border-radius:0;flex:1;font-weight:400}.up-title-text{min-width:0;flex:1;overflow-wrap:anywhere}.up-title-open .poster{flex:none;width:78px}.up-card-actions{display:flex;gap:5px;padding:7px 9px;border-top:1px solid var(--line);flex-wrap:wrap}.up-card-actions button{font-size:11px;padding:6px 8px}.up-title-grid.poster{grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--poster-size)),1fr))}.up-title-grid.poster .up-title-open{display:block}.up-title-grid.poster .poster{width:100%;aspect-ratio:2/3;margin-bottom:9px}.up-title-grid.list{grid-template-columns:1fr}.up-title-grid.list .up-title-card{flex-direction:row}.up-title-grid.list .up-title-open .poster{width:44px}.up-title-grid.list .up-card-actions{align-items:center;border-top:0}.up-title-grid.detail{grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr))}.up-title-grid.detail .poster{width:110px}.up-library-section{margin:14px 0}.up-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}.up-tiles .panel{margin:0}.up-calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin:14px 0;text-align:center}.up-day{min-height:70px;display:flex;flex-direction:column;align-items:flex-start;gap:5px;padding:8px;min-width:0;background:var(--panel2)}.up-day .meta{font-size:10px;overflow-wrap:anywhere;text-align:left}.up-day.today{border-color:var(--accent);color:var(--accent)}.up-day.blank{background:transparent;border:0}.up-checks{display:flex;flex-wrap:wrap;gap:12px;margin:14px 0}.up-checks label,.up-checkline{display:flex;align-items:center;gap:8px}.up-checks input,.up-checkline input{width:19px;height:19px;flex:none;accent-color:var(--accent)}.up-statbar{display:grid;grid-template-columns:minmax(65px,1fr) minmax(50px,2fr) auto;gap:9px;align-items:center;font-size:12px;margin:12px 0}.up-statbar span{overflow-wrap:anywhere}.up-cast{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:9px;margin:12px 0}.up-cast>div{padding:9px;background:var(--panel2);border-radius:8px}.up-note{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--panel);display:flex;flex-direction:column;min-width:0}.up-note .note-card{border:0;background:transparent;border-radius:0;width:100%;flex:1}.up-note.green{background:#20392f}.up-note.blue{background:#1e304d}.up-note.purple{background:#362945}.up-note.amber{background:#3c3320}.up-note.rose{background:#412a35}.up-format{gap:5px}.up-format button{padding:6px 9px;font-size:12px}.up-rich-preview{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px 0;min-height:30px}.up-rich-preview mark{background:#e5ce70;color:#161616}.up-rich-preview .up-checkline{margin:5px 0}.up-full-note{width:calc(100% - 12px);max-height:96dvh;height:96dvh}.up-full-note .note-editor{min-height:50dvh}.up-stats{margin-bottom:8px}[hidden]{display:none!important}\n@media(max-width:720px){.up-sync{font-size:10px}.up-title-grid,.up-title-grid.detail{grid-template-columns:1fr}.up-title-grid.poster{grid-template-columns:repeat(2,minmax(0,1fr))}.up-title-grid.list .up-title-card{flex-direction:column}.up-title-grid.list .up-card-actions{border-top:1px solid var(--line)}.up-day{padding:5px;min-height:54px}.up-day .meta{font-size:9px}.up-library-controls select{max-width:100%;flex:1}.up-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.up-size input{width:75px}.up-size{font-size:11px}.up-card-actions button{padding:7px 8px}}\n";
@@ -689,22 +763,28 @@ function render(){
   if(extra[view]){$('currentSection').textContent=navs.find(x=>x[0]===view)?.[1]||'';extra[view]();}else old_render();
   renderNav();updateWorkspaceSync();
 }
-function recordUpdate(t,quiet=false){
+async function recordUpdate(t,quiet=false){
   const id=t.id,previous=db.items[id],deleted=db.deleted[id];
-  t={...t,updatedAt:now()};db.items[id]=t;delete db.deleted[id];
-  if(!store()){if(previous)db.items[id]=previous;else delete db.items[id];if(deleted)db.deleted[id]=deleted;return false}
-  pushRecord(id);if(!quiet)notify('Saved on this device');return true;
+  const saved=await mutateLibrary(draft=>{
+    if(draft.items[id]!==previous||draft.deleted[id]!==deleted)throw Error('This item changed. Reopen it and try again.');
+    draft.items[id]={...t,updatedAt:localRecordStamp(previous,deleted)};delete draft.deleted[id];
+  });
+  if(!saved.ok)return false;pushRecord(id);if(!quiet)notify('Saved on this device');return true;
 }
-function moveToTrash(id){const t=db.items[id];if(!t||t.trashedAt||!confirm('Move this item to the recycle bin? You can restore it later.'))return false;if(!recordUpdate({...t,trashedAt:now()},true))return false;if(noteSession?.id===id){noteSession=null;clearTimeout(autosaveTimer)}closeModal();render();notify('Moved to recycle bin');return true}
+async function moveToTrash(id){
+  const t=db.items[id];if(!t||t.trashedAt||!confirm('Move this item to the recycle bin? You can restore it later.'))return false;
+  if(!await recordUpdate({...t,trashedAt:now()},true))return false;
+  if(noteSession?.id===id){noteSession=null;clearTimeout(autosaveTimer)}
+  await closeModal();render();notify('Moved to recycle bin');return true;
+}
 function removeItem(id){moveToTrash(id)}
-function deleteNote(id){if(!flushNote(true))return;const target=noteSession?.id||id;moveToTrash(target)}
-function restoreTrash(id){const t=db.items[id];if(!t?.trashedAt)return;const restored={...t};delete restored.trashedAt;if(recordUpdate(restored,true)){render();notify('Item restored')}}
-function purgeTrash(id){
+async function deleteNote(id){if(!await flushNote(true))return;const target=noteSession?.id||id;return moveToTrash(target)}
+async function restoreTrash(id){const t=db.items[id];if(!t?.trashedAt)return;const restored={...t};delete restored.trashedAt;if(await recordUpdate(restored,true)){render();notify('Item restored')}}
+async function purgeTrash(id){
   const t=db.items[id];if(!t?.trashedAt||!confirm('Permanently delete this item from all devices?'))return;
-  const old=db.deleted[id];delete db.items[id];db.deleted[id]=now();
-  if(!store()){db.items[id]=t;if(old)db.deleted[id]=old;else delete db.deleted[id];return}
-  pushRecord(id);renderTrash();notify('Permanently deleted');
+  if(!await deleteLocalRecord(id,t))return;renderTrash();notify('Permanently deleted')
 }
+
 function renderTrash(){
   const items=Object.values(db.items).filter(t=>t.trashedAt&&['tv','movie','note'].includes(t.type)).sort((a,b)=>b.trashedAt.localeCompare(a.trashedAt));
   $('main').innerHTML=renderPageHeader('','Recycle bin','')+'<div class="panel"><h3>Deleted items · '+items.length+'</h3><p class="muted">Items remain here until you permanently delete them.</p>'+ (items.map(t=>'<div class="historyline"><div class="grow"><strong>'+esc(t.title)+'</strong><div class="meta">'+esc(t.type)+' · '+esc(dateText(t.trashedAt))+'</div></div><button data-id="'+esc(t.id)+'" onclick="restoreTrash(this.dataset.id)">Restore</button><button class="danger ghost" data-id="'+esc(t.id)+'" onclick="purgeTrash(this.dataset.id)">Delete forever</button></div>').join('')||'<p class="muted">Nothing in the recycle bin.</p>')+'</div>';
@@ -712,25 +792,25 @@ function renderTrash(){
 function collections(){return Object.values(db.items).filter(t=>t.type==='collection').sort((a,b)=>a.title.localeCompare(b.title))}
 function createCollection(){
   activeId=null;modal('New collection','<form id="collectionForm"><div class="field"><label for="collectionName">Name</label><input id="collectionName" maxlength="80" required></div><button class="primary">Create</button></form>');
-  $('collectionForm').onsubmit=e=>{e.preventDefault();const title=$('collectionName').value.trim();if(!title||collections().some(c=>c.title.toLowerCase()===title.toLowerCase()))return notify('Choose a unique collection name');if(recordUpdate({id:'collection-'+uid(),type:'collection',title,addedAt:now()},true)){closeModal();render();notify('Collection created')}};
+  $('collectionForm').onsubmit=async e=>{e.preventDefault();const title=$('collectionName').value.trim();if(!title||collections().some(c=>c.title.toLowerCase()===title.toLowerCase()))return notify('Choose a unique collection name');if(await recordUpdate({id:'collection-'+uid(),type:'collection',title,addedAt:now()},true)){closeModal();render();notify('Collection created')}};
 }
 function collectionIds(t){return Array.isArray(t.collectionIds)?t.collectionIds:[]}
 function chooseCollections(id){
   const t=db.items[id];if(!t)return;activeId=null;
   modal('Collections · '+t.title,'<div class="up-checks">'+collections().map(c=>'<label><input type="checkbox" value="'+esc(c.id)+'" '+(collectionIds(t).includes(c.id)?'checked':'')+'>'+esc(c.title)+'</label>').join('')+'</div><div class="row"><button class="primary" onclick="saveCollections(\''+esc(id)+'\')">Save</button><button onclick="createCollection()">New collection</button></div>');
 }
-function saveCollections(id){const t=db.items[id];if(!t)return;const ids=[...$('modalBody').querySelectorAll('input:checked')].map(x=>x.value).filter(id=>collections().some(c=>c.id===id));if(recordUpdate({...t,collectionIds:ids},true)){closeModal();render();notify('Collections saved')}}
+async function saveCollections(id){const t=db.items[id];if(!t)return;const ids=[...$('modalBody').querySelectorAll('input:checked')].map(x=>x.value).filter(id=>collections().some(c=>c.id===id));if(await recordUpdate({...t,collectionIds:ids},true)){closeModal();render();notify('Collections saved')}}
 function renameCollection(id){
   const c=db.items[id];if(c?.type!=='collection')return;activeId=null;
   modal('Rename collection','<form id="collectionForm"><div class="field"><label for="collectionName">Name</label><input id="collectionName" maxlength="80" value="'+esc(c.title)+'" required></div><button class="primary">Save</button></form>');
-  $('collectionForm').onsubmit=e=>{e.preventDefault();const title=$('collectionName').value.trim(),latest=db.items[id];if(!latest||!title||collections().some(x=>x.id!==id&&x.title.toLowerCase()===title.toLowerCase()))return notify('Choose a unique collection name');if(recordUpdate({...latest,title},true)){closeModal();render();notify('Collection renamed')}};
+  $('collectionForm').onsubmit=async e=>{e.preventDefault();const title=$('collectionName').value.trim(),latest=db.items[id];if(!latest||!title||collections().some(x=>x.id!==id&&x.title.toLowerCase()===title.toLowerCase()))return notify('Choose a unique collection name');if(await recordUpdate({...latest,title},true)){closeModal();render();notify('Collection renamed')}};
 }
-function deleteCollection(id){const c=db.items[id];if(c?.type!=='collection'||!confirm('Delete this collection? Titles will be kept.'))return;const old=db.deleted[id];delete db.items[id];db.deleted[id]=now();if(!store()){db.items[id]=c;if(old)db.deleted[id]=old;else delete db.deleted[id];return}pushRecord(id);if(collectionFilter===id)collectionFilter='';render()}
+async function deleteCollection(id){const c=db.items[id];if(c?.type!=='collection'||!confirm('Delete this collection? Titles will be kept.'))return;if(!await deleteLocalRecord(id,c))return;if(collectionFilter===id)collectionFilter='';render()}
 function openCollection(id){collectionFilter=id;filter='all';go('library')}
 function renderCollections(){
   $('main').innerHTML=renderPageHeader('','Collections','','<button class="primary" onclick="createCollection()">+ Collection</button>')+'<div class="up-tiles">'+(collections().map(c=>'<div class="panel"><h3>'+esc(c.title)+'</h3><p class="muted">'+all().filter(t=>collectionIds(t).includes(c.id)).length+' titles</p><div class="row"><button class="primary" data-id="'+esc(c.id)+'" onclick="openCollection(this.dataset.id)">Open</button><button data-id="'+esc(c.id)+'" onclick="renameCollection(this.dataset.id)">Rename</button><button class="danger ghost" data-id="'+esc(c.id)+'" onclick="deleteCollection(this.dataset.id)">Delete</button></div></div>').join('')||'<div class="empty">Create a collection, then assign titles from their details.</div>')+'</div>';
 }
-function toggleTitlePin(id){const t=db.items[id];if(!t)return;if(recordUpdate({...t,pinned:!t.pinned},true)){render();if(activeId===id)renderDetail(id,true);notify(t.pinned?'Title unpinned':'Title pinned')}}
+async function toggleTitlePin(id){const t=db.items[id];if(!t)return;if(await recordUpdate({...t,pinned:!t.pinned},true)){render();if(activeId===id)renderDetail(id,true);notify(t.pinned?'Title unpinned':'Title pinned')}}
 function titleCard(t,quick=true){
   const i=info(t),id=esc(t.id),cs=collections().filter(c=>collectionIds(t).includes(c.id));
   return '<article class="up-title-card"><button class="up-title-open" data-id="'+id+'" onclick="openDetail(this.dataset.id)">'+poster(t)+'<div class="up-title-text"><h3>'+esc(t.title)+'</h3><div class="meta">'+(t.type==='movie'?'Movie':'TV show')+(t.year?' · '+esc(t.year):'')+'</div><span class="tag '+(i.started?'':'neutral')+'">'+esc(i.status)+'</span>'+releaseHTML(i)+(t.type==='tv'?'<div class="meta">'+i.watched+'/'+i.total+' episodes</div><div class="bar"><i style="width:'+(i.total?i.watched/i.total*100:0)+'%"></i></div>':'')+(cs.length?'<div class="meta">'+esc(cs.map(c=>c.title).join(' · '))+'</div>':'')+'</div></button><div class="up-card-actions"><button class="ghost" data-id="'+id+'" onclick="toggleTitlePin(this.dataset.id)" aria-label="'+(t.pinned?'Unpin':'Pin')+' title">'+(t.pinned?'Unpin':'Pin')+'</button><button class="ghost" data-id="'+id+'" onclick="chooseCollections(this.dataset.id)">Collection</button>'+(quick&&i.next&&i.status==='Watching'?'<button class="primary" data-id="'+id+'" data-ep="'+esc(i.next.id)+'" onclick="quickWatch(this.dataset.id,this.dataset.ep)">S'+i.next.season+' E'+i.next.number+' watched</button>':'')+(quick&&canBulkWatch(t)?watchedActionHTML(t,0,true):'')+'</div></article>';
@@ -827,10 +907,10 @@ async function enrichTitle(id){
     const d=await tget('/movie/'+encodeURIComponent(t.externalId));
     const current=db.items[id];if(!current||current.trashedAt)return null;
     const patch={runtime:d.runtime||current.runtime||0,releaseDate:d.release_date||current.releaseDate||'',genres:(d.genres||[]).map(x=>x.name),overview:d.overview||'',poster:d.poster_path?'https://image.tmdb.org/t/p/w342'+d.poster_path:current.poster||''};
-    if(Object.entries(patch).some(([k,v])=>JSON.stringify(current[k])!==JSON.stringify(v)))recordUpdate({...current,...patch},true);
+    if(Object.entries(patch).some(([k,v])=>JSON.stringify(current[k])!==JSON.stringify(v)))await recordUpdate({...current,...patch},true);
     return d;
   }
-  if(t.source==='maze'){const d=await getJSON('https://api.tvmaze.com/shows/'+encodeURIComponent(t.externalId));const current=db.items[id];if(current&&!current.trashedAt){const patch={runtime:d.averageRuntime||d.runtime||0,genres:d.genres||current.genres||[]};if(Object.entries(patch).some(([k,v])=>JSON.stringify(current[k])!==JSON.stringify(v)))recordUpdate({...current,...patch},true)}return d}
+  if(t.source==='maze'){const d=await getJSON('https://api.tvmaze.com/shows/'+encodeURIComponent(t.externalId));const current=db.items[id];if(current&&!current.trashedAt){const patch={runtime:d.averageRuntime||d.runtime||0,genres:d.genres||current.genres||[]};if(Object.entries(patch).some(([k,v])=>JSON.stringify(current[k])!==JSON.stringify(v)))await recordUpdate({...current,...patch},true)}return d}
   return null;
 }
 function renderDetail(id,preserve=false){
@@ -919,15 +999,14 @@ async function fetchExtraCatalogue(t){
     return {kind:'movie',data:exact,detail};
   }finally{clearTimeout(timer)}
 }
-function attachExtraCatalogue(id,result){
+async function attachExtraCatalogue(id,result){
   const current=db.items[id];if(!current?.catalogueLookup||current.trashedAt||!result||result.kind!==current.type)return false;
   const data=result.data,canonical=(current.type==='tv'?'maze-':'tmdb-movie-')+data.id;
   // If a catalogue record already exists, leave it and the user's edits untouched.
   const other=Object.values(db.items).find(x=>x.id!==id&&x.type===current.type&&(x.id===canonical||x.source===(current.type==='tv'?'maze':'tmdb')&&String(x.externalId)===String(data.id)||recentSeedMatches(current,x)));
   if(other||db.deleted[canonical]){
     if(!current.movieWatched&&!episodes(current).some(e=>e.watched)&&!current.notes&&!current.rating&&!current.pinned&&!collectionIds(current).length){
-      const previous=copyTitle(id),deleted=db.deleted[id];delete db.items[id];db.deleted[id]=now();
-      if(!store()){db.items[id]=previous;if(deleted)db.deleted[id]=deleted;else delete db.deleted[id];return false}
+      if(!await deleteLocalRecord(id,current))return false;
       extraMetadataDirty=true;return true;
     }
     return false;
@@ -945,8 +1024,7 @@ function attachExtraCatalogue(id,result){
     t.overview=d.overview||t.overview||'';
   }
   delete t.catalogueLookup;t.updatedAt=now();
-  db.items[id]=t;
-  if(!store()){db.items[id]=current;return false}
+  if(!await recordUpdate(t,true))return false;
   extraMetadataDirty=true;return true;
 }
 async function hydrateOneExtra(id,force=false){
@@ -1048,11 +1126,11 @@ async function prepareCatalogueRepair(){
     const marker={id:CATALOGUE_REPAIR_ID,type:'watchlist-catalogue-repair',title:'Catalogue-only watchlist import',batch:'catalogue-v39',targets,cleaned,outcomes:{},updatedAt:now()};
     tx.set(ref,{item:marker,deletedAt:null});return {marker,deleted};
   });
-  for(const {id,at} of out.deleted){
-    if(disposableImportedTitle(db.items[id])){delete db.items[id];db.deleted[id]=at}
-  }
-  mergeRecord(CATALOGUE_REPAIR_ID,out.marker,null);
-  if(!store())throw Error('Could not save catalogue import status locally');
+  const saved=await mutateLibrary(()=>{
+    for(const {id,at} of out.deleted)if(disposableImportedTitle(db.items[id]))mergeRecord(id,null,at);
+    mergeRecord(CATALOGUE_REPAIR_ID,out.marker,null);
+  });
+  if(!saved.ok)throw Error(saved.error);
   return currentRepair();
 }
 function verifyCataloguePoster(url){
@@ -1106,10 +1184,10 @@ async function commitRepairOutcome(index,candidate,unavailable=false){
     const marker={...r,outcomes:{...r.outcomes,[index]:state},updatedAt:now()};
     tx.set(ref,{item:marker,deletedAt:null});return {marker,saved};
   });
-  if(outcome.saved?.item)mergeRecord(outcome.saved.item.id,outcome.saved.item,outcome.saved.deletedAt);
-  // Transaction results are authoritative, including when timestamps match.
-  db.items[CATALOGUE_REPAIR_ID]=outcome.marker;
-  if(!store())throw Error('Could not save imported title locally');
+  const saved=await mutateLibrary(()=>{
+    if(outcome.saved?.item)mergeRecord(outcome.saved.item.id,outcome.saved.item,outcome.saved.deletedAt);
+    if(!db.items[CATALOGUE_REPAIR_ID]||db.items[CATALOGUE_REPAIR_ID].updatedAt<=outcome.marker.updatedAt)db.items[CATALOGUE_REPAIR_ID]=outcome.marker;
+  });if(!saved.ok)throw Error(saved.error);
 }
 async function runCatalogueRepair(retry=false){
   if(repairBusy||!cloud||!syncVerified||navigator.onLine===false||document.visibilityState==='hidden')return;
@@ -1164,8 +1242,8 @@ async function addSuggestedWatchlist(button){
   try{
     say('Checking your online library before adding titles…');
     const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION),snapshot=await fs.getDocsFromServer(col);
-    let changed=false;snapshot.forEach(d=>{const x=d.data();changed=mergeRecord(d.id,x.item,x.deletedAt)||changed});
-    if(changed&&!store())throw Error('Local storage unavailable');
+    const merged=await mutateLibrary(()=>{snapshot.forEach(d=>{const x=d.data();mergeRecord(d.id,x.item,x.deletedAt)})});
+    if(!merged.ok)throw Error(merged.error);
     for(const [i,p] of selected.entries()){
       say('Checking '+(i+1)+' of '+selected.length+': '+p[1]+'…');
       if(suggestedExisting(p)){skipped++;continue}
@@ -1180,8 +1258,7 @@ async function addSuggestedWatchlist(button){
           const record={item:JSON.parse(JSON.stringify(t)),deletedAt:null};
           tx.set(ref,record);return {created:true,record};
         });
-        if(outcome.record)mergeRecord(t.id,outcome.record.item,outcome.record.deletedAt);
-        store();
+        if(outcome.record){const saved=await mutateLibrary(()=>mergeRecord(t.id,outcome.record.item,outcome.record.deletedAt));if(!saved.ok)throw Error(saved.error)}
         if(outcome.created)added++;else skipped++;
       }catch(e){failed.push(p[1]+': '+(e.message||'unavailable'))}
       await new Promise(r=>setTimeout(r,250));
@@ -1229,12 +1306,12 @@ function renameNoteCategory(id){
   modal('Edit category','<form id="categoryForm"><div class="field"><label for="categoryName">Name</label><input id="categoryName" maxlength="80" value="'+esc(c.title)+'" required></div><div class="field"><label for="categoryParent">Parent category</label><select id="categoryParent">'+categoryParentOptions(c.parentId,id)+'</select></div><button class="primary">Save</button><button type="button" onclick="manageNoteCategories()">Cancel</button></form>');
   $('categoryForm').onsubmit=e=>{e.preventDefault();if(db.items[id]?.updatedAt!==c.updatedAt)return notify('Category changed on another device');saveNoteCategory(id,$('categoryName').value,$('categoryParent').value)};
 }
-function saveNoteCategory(id,value,parentId=''){
+async function saveNoteCategory(id,value,parentId=''){
   const title=String(value||'').trim(),p=db.items[parentId];if(!title||title.length>80||['all notes','uncategorized'].includes(title.toLowerCase()))return notify('Choose a valid category name');
   if(parentId&&(!p||p.type!=='note-category'||validNoteCategory(p.parentId)||parentId===id||allNoteCategories().some(c=>c.parentId===id)))return notify('Choose a top-level parent without creating a deeper nesting');
   if(allNoteCategories().some(c=>c.id!==id&&(c.parentId||'')===parentId&&c.title.toLowerCase()===title.toLowerCase()))return notify('Category name already exists here');
   const previous=id?db.items[id]:null;if(id&&!validNoteCategory(id))return;
-  if(recordUpdate({...previous,id:id||'note-category-'+uid(),type:'note-category',title,parentId,addedAt:previous?.addedAt||now()},true)){renderNoteList();manageNoteCategories();notify('Category saved')}
+  if(await recordUpdate({...previous,id:id||'note-category-'+uid(),type:'note-category',title,parentId,addedAt:previous?.addedAt||now()},true)){renderNoteList();manageNoteCategories();notify('Category saved')}
 }
 function noteColor(t){return ['slate','green','blue','purple','amber','rose'].includes(t?.color)?t.color:'slate'}
 // Category-wide deletion: use the same recoverable trash model as individual notes.
@@ -1242,7 +1319,7 @@ function categoryNotesToDelete(categoryId){
   if(categoryId==='all'||typeof categoryId!=='string'||(categoryId!==''&&!validNoteCategory(categoryId)))return [];
   return allNotes().filter(t=>noteCategoryId(t)===categoryId);
 }
-function trashCategoryNotes(categoryId){
+async function trashCategoryNotes(categoryId){
   if(view!=='notepad'||categoryId!==noteCategoryFilter||$('modal').open)return false;
   const notes=categoryNotesToDelete(categoryId);
   if(!notes.length){notify('No notes to delete in this category');return false}
@@ -1253,21 +1330,13 @@ function trashCategoryNotes(categoryId){
     +'\n\nAll notes in this exact category are affected, even if hidden by search, pin or archive filters. Subcategories, other categories and the category itself will remain unchanged.'
     +'\n\nThe deletion will sync across your devices. You can restore the notes from the recycle bin.';
   if(!confirm(message))return false;
-  const stamp=now(),previous=notes.map(t=>({note:t,hadDeletion:Object.prototype.hasOwnProperty.call(db.deleted,t.id),deleted:db.deleted[t.id]}));
-  for(const {note:t} of previous){
-    db.items[t.id]={...t,trashedAt:stamp,updatedAt:stamp};
-    delete db.deleted[t.id];
-  }
-  // Commit locally in one operation, so storage failure cannot leave half a category deleted.
-  let saved=false;
-  try{saved=store()}catch{}
-  if(!saved){
-    for(const {note:t,hadDeletion,deleted} of previous){
-      db.items[t.id]=t;
-      if(hadDeletion)db.deleted[t.id]=deleted;else delete db.deleted[t.id];
-    }
-    notify('Unable to save the deletion. No notes were moved.');return false;
-  }
+  const stamp=now();
+  const saved=await mutateLibrary(draft=>{
+    const current=categoryNotesToDelete(categoryId);
+    if(current.length!==notes.length||notes.some(t=>draft.items[t.id]!==t))throw Error('The category contents changed. Review and confirm again.');
+    for(const t of notes){draft.items[t.id]={...t,trashedAt:stamp,updatedAt:localRecordStamp(t,draft.deleted[t.id])};delete draft.deleted[t.id]}
+  });
+  if(!saved.ok)return false;
   scheduleSync(0);renderNoteList();
   notify(count.toLocaleString()+' '+(count===1?'note':'notes')+' moved to the recycle bin on this device · syncing online');
   return true;
@@ -1303,14 +1372,14 @@ async function copyNoteText(id){
     return false;
   }
 }
-function toggleEditorNoteFlag(key){
-  if(!noteSession||!['pinned','archived'].includes(key)||!flushNote(true))return;
+async function toggleEditorNoteFlag(key){
+  if(!noteSession||!['pinned','archived'].includes(key)||!await flushNote(true))return;
   const id=noteSession.id,t=db.items[id];
   if(t?.type!=='note'||t.trashedAt)return;
-  if(recordUpdate({...t,[key]:!t[key]},true)){closeModal();renderNoteList()}
+  if(await recordUpdate({...t,[key]:!t[key]},true)){await closeModal();renderNoteList()}
 }
 
-function toggleNoteFlag(id,key){const t=db.items[id];if(t?.type!=='note'||!['pinned','archived'].includes(key))return;if(recordUpdate({...t,[key]:!t[key]},true))renderNoteList()}
+async function toggleNoteFlag(id,key){const t=db.items[id];if(t?.type!=='note'||!['pinned','archived'].includes(key))return;if(await recordUpdate({...t,[key]:!t[key]},true))renderNoteList()}
 function noteHistory(previous){
   if(!previous)return [];
   const list=[{title:previous.title,text:previous.text,at:previous.updatedAt},...(Array.isArray(previous.revisions)?previous.revisions:[])].filter(x=>typeof x?.text==='string'&&typeof x.title==='string');
@@ -1340,7 +1409,7 @@ function cleanBulkFilename(name){
   const leaf=String(name||'').split(/[\\/]/).pop().replace(/[\x00-\x1f\x7f<>:"|?*]/g,'_').replace(/[. ]+$/,'').trim();
   return (leaf||'Imported code.txt').slice(0,200);
 }
-function saveNoteBatch(text,name,categoryId,filename){
+async function saveNoteBatch(text,name,categoryId,filename){
   name=String(name||'').trim();
   if(typeof text!=='string'||!text.length)return {ok:false,error:'Paste text or choose a file first.'};
   if(!name||name.length>160)return {ok:false,error:'Enter a title of up to 160 characters.'};
@@ -1353,10 +1422,12 @@ function saveNoteBatch(text,name,categoryId,filename){
     return {id,type:'note',title:name+' — Part '+String(index).padStart(width,'0')+' of '+String(parts.length).padStart(width,'0'),text:part,categoryId,color:'slate',addedAt:stamp,updatedAt:stamp,revisions:[],noteBatch:{id:batchId,index,total:parts.length,name,filename:file,originalLength:text.length}};
   });
   if(rows.some(t=>db.items[t.id]||db.deleted[t.id]||!validRecord(t,t.id)))return {ok:false,error:'Unable to create a unique batch. Please try again.'};
-  for(const t of rows)db.items[t.id]=t;
-  let saved=false;
-  try{saved=store()}catch{}
-  if(!saved){for(const t of rows)delete db.items[t.id];return {ok:false,error:'Not enough browser storage. Nothing was added. Your import text is still here. Export a backup before freeing storage.'}}
+  const saved=await mutateLibrary(draft=>{
+    if(categoryId!==''&&!validNoteCategory(categoryId))throw Error('That category is no longer available.');
+    if(rows.some(t=>draft.items[t.id]||draft.deleted[t.id]))throw Error('Batch identifier conflict. Please retry.');
+    for(const t of rows)draft.items[t.id]=t;
+  });
+  if(!saved.ok)return {ok:false,error:'Unable to save the entire batch. Nothing was added. Your import text is still here. '+saved.error};
   scheduleSync(0);
   return {ok:true,batchId,firstId:rows[0].id,total:rows.length,characters:text.length};
 }
@@ -1387,7 +1458,7 @@ function updateBulkPreview(){
   const text=bulkText(),parts=splitNoteText(text);
   el.textContent=text.length.toLocaleString()+' characters · '+parts.length.toLocaleString()+' '+(parts.length===1?'note':'notes')+' · maximum 100,000 per note';
   button.textContent='Split & save '+(parts.length?parts.length.toLocaleString()+' '+(parts.length===1?'note':'notes'):'all');
-  button.disabled=session.reading||!text.length||!$('bulkNoteTitle').value.trim();
+  button.disabled=session.reading||session.saving||!text.length||!$('bulkNoteTitle').value.trim();
 }
 function setBulkText(text,filename=''){
   const session=bulkNoteSession,editor=$('bulkNoteText');
@@ -1409,11 +1480,11 @@ async function readBulkNoteFile(file){
   }catch(e){if(bulkNoteSession===session&&session.serial===serial&&$('bulkNoteError')){$('bulkNoteError').textContent='Unable to import this file. Choose a nonempty UTF-8 text/code file. Your previous draft is unchanged.';$('bulkFileStatus').textContent='File not loaded.'}}
   finally{if(bulkNoteSession===session&&session.serial===serial){session.reading=false;updateBulkPreview()}}
 }
-function openBulkNoteImport(){
-  if(noteSession&&!flushNote(true))return;
+async function openBulkNoteImport(){
+  if(noteSession&&!await flushNote(true))return;
   noteSession=null;clearTimeout(autosaveTimer);activeId=null;
   const category=validNoteCategory(noteCategoryFilter)?noteCategoryFilter:'';
-  bulkNoteSession={raw:null,display:'',filename:'',serial:0,reading:false};
+  bulkNoteSession={raw:null,display:'',filename:'',serial:0,reading:false,saving:false};
   modal('Bulk import','<form id="bulkNoteForm" class="np-note-form np-bulk-form"><div class="formgrid"><div class="field"><label for="bulkNoteTitle">Note title</label><input id="bulkNoteTitle" maxlength="160" required placeholder="e.g. My website code"></div><div class="field"><label for="bulkNoteCategory">Category</label><select id="bulkNoteCategory"><option value="">Uncategorized</option>'+allNoteCategories().map(c=>'<option value="'+esc(c.id)+'">'+esc(noteCategoryPath(c.id))+'</option>').join('')+'</select></div></div><div class="field"><label for="bulkNoteFile">Upload a text or code file (optional)</label><input id="bulkNoteFile" type="file" accept=".html,.htm,.js,.mjs,.cjs,.css,.json,.txt,.md,.xml,.csv,.ts,.tsx,.jsx,.py,.java,.c,.cpp,.h,.sql,.yaml,.yml,text/*,application/json,application/javascript"><div id="bulkFileStatus" class="meta" role="status"></div></div><div class="field"><label for="bulkNoteText">Or paste the entire code here</label><textarea id="bulkNoteText" class="note-editor" rows="14" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" placeholder="Paste all your code at once. It will be split automatically."></textarea><div id="bulkNoteCount" class="meta" role="status"></div></div><p class="notice">Each part is a normal note in the selected category. Notes sync to your public database. Only import non-confidential text; keep a copy of the source file.</p><div id="bulkNoteError" class="error" role="alert"></div><div class="row np-editor-actions"><button class="primary" id="bulkNoteSave" type="submit" disabled>Split &amp; save all</button><button class="ghost" type="button" onclick="closeModal()">Cancel</button></div></form>');
   $('modal').classList.add('up-full-note');$('bulkNoteCategory').value=category;
   const editor=$('bulkNoteText');
@@ -1425,11 +1496,16 @@ function openBulkNoteImport(){
     const text=e.clipboardData.getData('text/plain');if(!text)return;
     e.preventDefault();bulkNoteSession.serial++;bulkNoteSession.reading=false;setBulkText(text);$('bulkNoteError').textContent='';
   });
-  $('bulkNoteForm').onsubmit=e=>{
-    e.preventDefault();if(!bulkNoteSession||bulkNoteSession.reading)return;
-    const selected=$('bulkNoteCategory').value,result=saveNoteBatch(bulkText(),$('bulkNoteTitle').value,selected,bulkNoteSession.filename);
-    if(!result.ok){$('bulkNoteError').textContent=result.error;return}
-    bulkNoteSession=null;closeModal();noteCategoryFilter=selected;noteQuery='';noteShelf='active';view='notepad';render();
+  $('bulkNoteForm').onsubmit=async e=>{
+    e.preventDefault();const session=bulkNoteSession;if(!session||session.reading||session.saving)return;
+    const selected=$('bulkNoteCategory').value,title=$('bulkNoteTitle').value,text=bulkText(),filename=session.filename;
+    session.saving=true;updateBulkPreview();$('bulkNoteSave').textContent='Saving all parts…';
+    const fields=['bulkNoteTitle','bulkNoteCategory','bulkNoteFile','bulkNoteText'].map(k=>$(k));fields.forEach(el=>el.disabled=true);
+    const result=await saveNoteBatch(text,title,selected,filename);
+    if(bulkNoteSession!==session)return;
+    session.saving=false;fields.forEach(el=>el.disabled=false);
+    if(!result.ok){$('bulkNoteError').textContent=result.error;updateBulkPreview();return}
+    bulkNoteSession=null;await closeModal();noteCategoryFilter=selected;noteQuery='';noteShelf='active';view='notepad';render();
     notify(result.total+' '+(result.total===1?'note':'notes')+' saved on this device · syncing online');openNoteBatch(result.firstId);
   };
   updateBulkPreview();
@@ -1441,8 +1517,8 @@ function renderBatchActions(anchorId){
   const changed=result.ok&&result.characters!==info.originalLength?'<p class="notice">The current combined character count differs from the original import. Export includes your latest edits.</p>':'';
   return '<div class="np-batch-summary"><h3>'+esc(info?.name||'Imported notes')+'</h3><p class="meta">'+esc(detail)+'</p>'+(info?'<p class="meta">File: '+esc(info.filename)+'</p>':'')+(result.ok?'<p class="muted">Combines the current contents in original part-number order, without extra separators.</p>':'<p class="error">'+esc(result.error)+'</p>')+missing+changed+'<div class="row"><button class="primary" data-id="'+esc(anchorId)+'" onclick="copyNoteBatch(this.dataset.id)" '+(!result.ok?'disabled':'')+'>Copy all parts</button><button data-id="'+esc(anchorId)+'" onclick="downloadNoteBatch(this.dataset.id)" '+(!result.ok?'disabled':'')+'>Download combined file</button><button class="ghost" data-id="'+esc(anchorId)+'" onclick="refreshNoteBatch(this.dataset.id)">Refresh</button><button class="ghost" onclick="closeModal()">Close</button></div><div class="meta" id="noteBatchStatus" role="status"></div></div>';
 }
-function openNoteBatch(anchorId){
-  if(noteSession&&!flushNote(true))return;
+async function openNoteBatch(anchorId){
+  if(noteSession&&!await flushNote(true))return;
   noteSession=null;clearTimeout(autosaveTimer);activeId=null;$('modal').classList.remove('up-full-note');modal('All parts',renderBatchActions(anchorId));
 }
 function refreshNoteBatch(anchorId){if($('noteBatchStatus'))$('modalBody').innerHTML=renderBatchActions(anchorId)}
@@ -1460,18 +1536,18 @@ function downloadNoteBatch(anchorId){
 function notePasteFits(current,start,end,pasted){
   return current.length-(end-start)+pasted.replace(/\r\n?/g,'\n').length<=100000;
 }
-function editNote(id){
-  if(noteSession&&!flushNote(false))return;
+async function editNote(id){
+  if(noteSession&&!await flushNote(true))return;
   const existing=id?db.items[id]:null;if(id&&(existing?.type!=='note'||existing.trashedAt))return notify('Note is not available');
   activeId=null;const noteId=id||'note-'+uid(),category=existing?noteCategoryId(existing):validNoteCategory(noteCategoryFilter)?noteCategoryFilter:'';
-  noteSession={id:noteId,base:existing?.updatedAt||'',original:existing?{...existing}:null,dirty:false,historyCaptured:false};
+  noteSession={id:noteId,base:existing?.updatedAt||'',original:existing?{...existing}:null,dirty:false,historyCaptured:false,editVersion:0,saving:null};
   modal(existing?'Edit note':'New note','<form id="noteForm" class="np-note-form np-plain-note"><div class="formgrid"><div class="field"><label for="noteTitle">Title</label><input id="noteTitle" maxlength="200" value="'+esc(existing?.title||'')+'" placeholder="Untitled note"></div><div class="field"><label for="noteCategory">Category</label><select id="noteCategory"><option value="">Uncategorized</option>'+allNoteCategories().map(c=>'<option value="'+esc(c.id)+'" '+(c.id===category?'selected':'')+'>'+esc(noteCategoryPath(c.id))+'</option>').join('')+'</select></div></div><div class="field"><label for="noteText">Note</label><textarea id="noteText" class="note-editor" maxlength="100000" rows="20" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" placeholder="Write notes or paste code here…"></textarea><div class="split np-plain-status"><div id="noteAutoStatus" class="meta" role="status">Changes save automatically.</div><div id="noteCount" class="meta"></div></div></div><div class="row np-editor-actions"><button class="primary" type="submit">Save & close</button><button type="button" class="ghost" onclick="closeModal()">Close</button>'+(existing?'<button type="button" class="ghost" onclick="showNoteRevisions()">Versions</button>'+(noteBatchInfo(existing)?'<button type="button" class="ghost" data-id="'+esc(noteId)+'" onclick="openNoteBatch(this.dataset.id)">All parts</button>':'')+'<button type="button" class="danger ghost" data-id="'+esc(noteId)+'" onclick="deleteNote(this.dataset.id)">Delete</button>':'')+'</div>'+(existing?'<details class="np-note-organization"><summary class="meta">Other note actions</summary><div class="row"><button type="button" class="ghost" onclick="toggleEditorNoteFlag(\'pinned\')">'+(existing.pinned?'Unpin':'Pin')+'</button><button type="button" class="ghost" onclick="toggleEditorNoteFlag(\'archived\')">'+(existing.archived?'Unarchive':'Archive')+'</button></div></details>':'')+'</form>');
   $('modal').classList.add('up-full-note');
   $('noteCategory').value=category;
   const editor=$('noteText');editor.value=existing?.text||'';
   noteSession.rawText=existing?.text||'';noteSession.displayText=editor.value;
   const update=()=>{$('noteCount').textContent=(editor.value===noteSession.displayText?noteSession.rawText:editor.value).length.toLocaleString()+' / 100,000 characters'};
-  const dirty=()=>{if(!noteSession)return;noteSession.dirty=true;update();$('noteAutoStatus').textContent='Unsaved changes…';clearTimeout(autosaveTimer);autosaveTimer=setTimeout(()=>flushNote(false),1800)};
+  const dirty=()=>{if(!noteSession)return;noteSession.dirty=true;noteSession.editVersion++;update();$('noteAutoStatus').textContent='Unsaved changes…';clearTimeout(autosaveTimer);autosaveTimer=setTimeout(()=>flushNote(false),1800)};
   for(const k of ['noteTitle','noteText','noteCategory'])$(k).addEventListener('input',dirty);
   editor.addEventListener('paste',e=>{
     if(!e.clipboardData)return;
@@ -1482,13 +1558,23 @@ function editNote(id){
       notify('Paste exceeds the 100,000-character limit. '+remaining.toLocaleString()+' characters available. Paste the remaining code into another note.');
     }
   });
-  $('noteForm').onsubmit=e=>{e.preventDefault();if(flushNote(true))closeModal()};
+  $('noteForm').onsubmit=async e=>{e.preventDefault();if(await flushNote(true))await closeModal()};
   update();
 }
-function flushNote(interactive=false){
-  clearTimeout(autosaveTimer);const s=noteSession;if(!s||!s.dirty)return true;
+async function flushNote(interactive=false){
+  clearTimeout(autosaveTimer);const session=noteSession;
+  if(!session)return true;
+  if(session.saving){const ok=await session.saving;if(!ok)return false;if(noteSession!==session)return true;return session.dirty?flushNote(interactive):true}
+  if(!session.dirty)return true;
   if(!$('noteText'))return false;
-  const title=$('noteTitle').value.trim()||'Untitled note',text=$('noteText').value===s.displayText?s.rawText:$('noteText').value,selected=$('noteCategory').value,categoryId=validNoteCategory(selected)?selected:'',color=noteColor(s.original);
+  const job=saveNoteDraft(session,interactive);session.saving=job;
+  const ok=await job;if(session.saving===job)session.saving=null;
+  if(!ok)return false;
+  if(noteSession===session&&session.dirty){if(interactive)return flushNote(true);clearTimeout(autosaveTimer);autosaveTimer=setTimeout(()=>flushNote(false),500)}
+  return true;
+}
+async function saveNoteDraft(s,interactive){
+  const title=$('noteTitle').value.trim()||'Untitled note',display=$('noteText').value,text=display===s.displayText?s.rawText:display,selected=$('noteCategory').value,categoryId=validNoteCategory(selected)?selected:'',color=noteColor(s.original),version=s.editVersion;
   if(text.length>100000){$('noteAutoStatus').textContent='Note exceeds 100,000 characters. Shorten it before saving.';if(interactive)notify('Maximum 100,000 characters per note');return false}
   if(!text.trim()&&title==='Untitled note'&&!db.items[s.id]){s.dirty=false;return true}
   let old=db.items[s.id];
@@ -1498,40 +1584,60 @@ function flushNote(interactive=false){
     s.id='note-'+uid();s.base='';old=null;s.historyCaptured=false;
   }
   const revisions=!s.historyCaptured?noteHistory(old):old?.revisions||[];
-  if(!recordUpdate({...old,id:s.id,type:'note',title,text,categoryId,color:old?.color??color,addedAt:old?.addedAt||now(),revisions},true))return false;
-  s.base=db.items[s.id].updatedAt;s.rawText=text;s.displayText=$('noteText').value;s.dirty=false;s.historyCaptured=true;$('noteAutoStatus').textContent='Saved on this device · syncing online';renderNoteList();return true;
+  $('noteAutoStatus').textContent='Saving to IndexedDB…';
+  if(!await recordUpdate({...old,id:s.id,type:'note',title,text,categoryId,color:old?.color??color,addedAt:old?.addedAt||now(),revisions},true)){
+    if(noteSession===s&&$('noteAutoStatus'))$('noteAutoStatus').textContent='Not saved. Your draft is still here. Try Save & close again.';return false
+  }
+  s.base=db.items[s.id].updatedAt;s.rawText=text;s.displayText=display;s.dirty=s.editVersion!==version;s.historyCaptured=true;
+  if(noteSession===s&&$('noteAutoStatus'))$('noteAutoStatus').textContent=s.dirty?'Unsaved changes…':'Saved on this device · syncing online';
+  renderNoteList();return true;
 }
-function showNoteRevisions(){
-  if(!flushNote(true))return;const s=noteSession,t=db.items[s?.id];if(!s||!t)return notify('Save some text first');
+async function showNoteRevisions(){
+  if(!await flushNote(true))return;const s=noteSession,t=db.items[s?.id];if(!s||!t)return notify('Save some text first');
   const items=Array.isArray(t.revisions)?t.revisions:[];if(!items.length)return notify('No previous version yet. Versions are captured when an editing session begins.');
   $('noteVersionsPanel')?.remove();const selector=document.createElement('div');selector.id='noteVersionsPanel';selector.className='panel';selector.innerHTML='<h3>Earlier versions</h3>'+items.map((r,i)=>'<div class="historyline"><div class="grow"><strong>'+esc(r.title)+'</strong><div class="meta">'+esc(dateText(r.at))+' · '+r.text.length+' characters</div></div><button type="button" data-index="'+i+'" onclick="restoreNoteRevision(+this.dataset.index)">Restore</button></div>').join('');$('noteForm').prepend(selector);
 }
 function restoreNoteRevision(i){const r=db.items[noteSession?.id]?.revisions?.[i];if(!r||!confirm('Restore this version into the current editor?'))return;$('noteTitle').value=r.title;$('noteText').value=r.text;noteSession.rawText=r.text;noteSession.displayText=$('noteText').value;noteSession.historyCaptured=false;$('noteText').dispatchEvent(new Event('input'))}
-function closeModal(){
+async function closeModal(){
+  if(bulkNoteSession?.saving)return false;
   if(bulkNoteSession&&$('bulkNoteText')&&(bulkNoteSession.reading||bulkText().length)&&!confirm('Discard this unsaved bulk import?'))return;
   bulkNoteSession=null;
-  if(noteSession&&$('noteText')&&!flushNote(true))return;
-  noteSession=null;clearTimeout(autosaveTimer);$('modal').classList.remove('up-full-note');old_closeModal();
+  if(noteSession&&$('noteText')&&!await flushNote(true))return false;
+  noteSession=null;clearTimeout(autosaveTimer);$('modal').classList.remove('up-full-note');old_closeModal();return true;
 }
-function cloudStatus(){return navigator.onLine===false?'Offline · saved locally':syncError?'Sync error · retrying':syncVerified?'Synced online':'Syncing…'}
-function updateWorkspaceSync(){const note=$('catalogueSyncNote');if(note)note.hidden=syncVerified;let el=$('workspaceSync');if(!el)return;el.textContent=cloudStatus();el.title=syncError||'Firebase synchronization';el.dataset.state=syncVerified?'ok':'pending'}
-function automaticBackup(force=false){
-  if(!prefs.backup&&!force)return;
+function cloudStatus(){return localSaving?'Saving locally…':localSaveError?'Local save failed':navigator.onLine===false?'Offline · saved locally':syncError?'Sync error · retrying':syncVerified?'Synced online':'Syncing…'}
+function updateWorkspaceSync(){const note=$('catalogueSyncNote');if(note)note.hidden=syncVerified;let el=$('workspaceSync');if(!el)return;el.textContent=cloudStatus();el.title=localSaveError||syncError||'IndexedDB local storage and Firebase synchronization';el.dataset.state=syncVerified?'ok':'pending'}
+let backupBusy=false;
+async function automaticBackup(force=false){
+  if(!storageReady||backupBusy||!prefs.backup&&!force)return;
   if(!force&&!Object.values(db.items).some(t=>['tv','movie','note','note-category','collection'].includes(t.type)))return;
-  try{
-    const old=JSON.parse(localStorage.getItem(BACKUP_KEY)||'null');
-    if(!force&&old&&Date.now()-Date.parse(old.at)<86400000)return;
-    const items=Object.fromEntries(Object.entries(db.items).filter(([id])=>id!==TMDB_SHARED_ID)),deleted=Object.fromEntries(Object.entries(db.deleted).filter(([id])=>id!==TMDB_SHARED_ID));
-    localStorage.setItem(BACKUP_KEY,JSON.stringify({at:now(),data:{version:1,items,deleted}}));
-    if(force)notify('Backup snapshot saved on this device');
-  }catch{if(force)notify('Not enough local storage for a snapshot. Export JSON instead.')}
+  backupBusy=true;
+  try{const items=Object.fromEntries(Object.entries(db.items).filter(([id])=>id!==TMDB_SHARED_ID)),deleted=Object.fromEntries(Object.entries(db.deleted).filter(([id])=>id!==TMDB_SHARED_ID));
+    const written=await localDB.backup({at:now(),data:{version:1,items,deleted}},force);
+    if(force&&written)notify('Backup snapshot saved in IndexedDB')
+  }catch(e){if(force)notify('Unable to save the local snapshot. Export JSON instead.')}finally{backupBusy=false}
 }
-function downloadAutomaticBackup(){try{const b=JSON.parse(localStorage.getItem(BACKUP_KEY)||'null');if(!b)return notify('No backup snapshot yet');const url=URL.createObjectURL(new Blob([JSON.stringify(b.data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='watch-history-snapshot-'+b.at.slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch{notify('Backup snapshot unavailable')}}
+async function downloadAutomaticBackup(){
+  try{const b=await localDB.getBackup();if(!b)return notify('No backup snapshot yet');
+    const url=URL.createObjectURL(new Blob([JSON.stringify(b.data,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='watch-history-snapshot-'+b.at.slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
+  }catch{notify('Backup snapshot unavailable')}
+}
+function storageSize(bytes){if(!Number.isFinite(bytes))return 'Unavailable';return bytes>=1073741824?(bytes/1073741824).toFixed(2)+' GB':(bytes/1048576).toFixed(2)+' MB'}
+function localStorageSummary(){const notes=Object.values(db.items).filter(t=>t.type==='note');return notes.length.toLocaleString()+' notes · '+notes.reduce((sum,t)=>sum+(typeof t.text==='string'?t.text.length:0),0).toLocaleString()+' saved note characters (including recycle bin)'}
+async function updateStorageEstimate(){
+  const el=$('storageEstimate');if(!el)return;try{
+    const estimate=await navigator.storage?.estimate?.(),persistent=await navigator.storage?.persisted?.();
+    if($('storageEstimate')!==el)return;
+    el.textContent=estimate?'Browser origin storage: '+storageSize(estimate.usage)+' used of approximately '+storageSize(estimate.quota)+' available quota. '+(persistent?'Persistent storage granted.':'Persistent storage not granted.'):'Browser storage estimate unavailable.';
+  }catch{el.textContent='Browser storage estimate unavailable.'}
+}
+async function requestPersistentStorage(){try{const ok=await navigator.storage?.persist?.();notify(ok?'Persistent browser storage granted':'Browser did not grant persistent storage. Keep exported backups.');updateStorageEstimate()}catch{notify('Persistent storage is unavailable in this browser')}}
+
 function fullscreenWorkspace(){if(document.fullscreenElement){document.exitFullscreen?.().catch(()=>{});return}if(document.documentElement.requestFullscreen)document.documentElement.requestFullscreen().catch(()=>notify('Full screen unavailable in this browser'));else notify('Use the browser full-screen option')}
 function moveNav(v,dir){const order=[...navs.map(x=>x[0])].sort((a,b)=>(prefs.order.indexOf(a)<0?999:prefs.order.indexOf(a))-(prefs.order.indexOf(b)<0?999:prefs.order.indexOf(b))),i=order.indexOf(v),j=i+dir;if(i<0||j<0||j>=order.length)return;[order[i],order[j]]=[order[j],order[i]];setWorkspacePref('order',order)}
 function toggleNav(v,on){const s=new Set(prefs.hiddenNav);if(on)s.delete(v);else s.add(v);setWorkspacePref('hiddenNav',[...s])}
 function renderSettings(){
-  old_renderSettings();const e=document.createElement('section');e.innerHTML='<div class="panel"><h3>Library sections</h3><div class="up-checks">'+[['summary','Library overview'],['continue','Continue watching'],['pinned','Pinned titles section']].map(([k,l])=>'<label><input type="checkbox" '+(prefs[k]?'checked':'')+' onchange="setWorkspacePref(\''+k+'\',this.checked)">'+l+'</label>').join('')+'</div></div><div class="panel"><h3>Customize navigation</h3>'+[...navs].sort((a,b)=>(prefs.order.indexOf(a[0])<0?999:prefs.order.indexOf(a[0]))-(prefs.order.indexOf(b[0])<0?999:prefs.order.indexOf(b[0]))).map(([v,l])=>'<div class="historyline"><label class="grow up-checkline"><input type="checkbox" '+(!prefs.hiddenNav.includes(v)?'checked':'')+' '+(v==='settings'?'disabled':'')+' onchange="toggleNav(\''+v+'\',this.checked)">'+esc(l)+'</label><button onclick="moveNav(\''+v+'\',-1)">Up</button><button onclick="moveNav(\''+v+'\',1)">Down</button></div>').join('')+'</div><div class="panel"><h3>Automatic local backups</h3><p class="muted">One snapshot per day while the website is open, stored in this browser. Download a copy for protection against device loss.</p><label class="up-checkline"><input type="checkbox" '+(prefs.backup?'checked':'')+' onchange="setWorkspacePref(\'backup\',this.checked)">Enable daily snapshot</label><div class="row"><button onclick="automaticBackup(true)">Create snapshot now</button><button onclick="downloadAutomaticBackup()">Download snapshot</button></div></div><div class="panel"><h3>Keyboard shortcuts</h3><p>Alt + L Library · Alt + S Search · Alt + N or Alt + M Notepad · Alt + C Calendar · Alt + G Global search · Alt + F Full screen</p><p class="notice">Appearance, layout and navigation preferences are local to this browser.</p></div><div class="panel"><h3>Privacy</h3><p class="muted">The shared Firebase database is public. A cosmetic website lock would not protect its contents; real privacy requires authentication and private database rules.</p></div>';$('main').prepend(designSettings());$('main').appendChild(e);
+  old_renderSettings();const e=document.createElement('section');e.innerHTML='<div class="panel"><h3>Local storage · IndexedDB</h3><p>'+esc(localStorageSummary())+'</p><p class="muted" id="storageEstimate">Checking browser storage…</p><p class="notice">No fixed 5 MB localStorage limit for library records. Browser quota and free disk space still apply. The limit per note remains 100,000 characters. The Firebase database is still public.</p><button onclick="requestPersistentStorage()">Request persistent storage</button></div><div class="panel"><h3>Library sections</h3><div class="up-checks">'+[['summary','Library overview'],['continue','Continue watching'],['pinned','Pinned titles section']].map(([k,l])=>'<label><input type="checkbox" '+(prefs[k]?'checked':'')+' onchange="setWorkspacePref(\''+k+'\',this.checked)">'+l+'</label>').join('')+'</div></div><div class="panel"><h3>Customize navigation</h3>'+[...navs].sort((a,b)=>(prefs.order.indexOf(a[0])<0?999:prefs.order.indexOf(a[0]))-(prefs.order.indexOf(b[0])<0?999:prefs.order.indexOf(b[0]))).map(([v,l])=>'<div class="historyline"><label class="grow up-checkline"><input type="checkbox" '+(!prefs.hiddenNav.includes(v)?'checked':'')+' '+(v==='settings'?'disabled':'')+' onchange="toggleNav(\''+v+'\',this.checked)">'+esc(l)+'</label><button onclick="moveNav(\''+v+'\',-1)">Up</button><button onclick="moveNav(\''+v+'\',1)">Down</button></div>').join('')+'</div><div class="panel"><h3>Automatic local backups</h3><p class="muted">One snapshot per day while the website is open, stored in IndexedDB on this device. Download a copy for protection against device loss.</p><label class="up-checkline"><input type="checkbox" '+(prefs.backup?'checked':'')+' onchange="setWorkspacePref(\'backup\',this.checked)">Enable daily snapshot</label><div class="row"><button onclick="automaticBackup(true)">Create snapshot now</button><button onclick="downloadAutomaticBackup()">Download snapshot</button></div></div><div class="panel"><h3>Keyboard shortcuts</h3><p>Alt + L Library · Alt + S Search · Alt + N or Alt + M Notepad · Alt + C Calendar · Alt + G Global search · Alt + F Full screen</p><p class="notice">Appearance, layout and navigation preferences are local to this browser.</p></div><div class="panel"><h3>Privacy</h3><p class="muted">The shared Firebase database is public. A cosmetic website lock would not protect its contents; real privacy requires authentication and private database rules.</p></div>';$('main').prepend(designSettings());$('main').appendChild(e);updateStorageEstimate();
 }
 function repaintRemote(){
   if(activeId&&db.items[activeId]?.trashedAt)closeModal();
@@ -1546,11 +1652,15 @@ function initUpgrade(){
   document.addEventListener('keydown',workspaceShortcut);
   $('modal').addEventListener('cancel',e=>{if(noteSession||bulkNoteSession){e.preventDefault();closeModal()}});
   window.addEventListener('pagehide',()=>{if(noteSession)flushNote(false)});
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&noteSession?.dirty)flushNote(false)});
+  window.addEventListener('beforeunload',e=>{if(localSaving||noteSession?.dirty||noteSession?.saving||bulkNoteSession?.saving||bulkNoteSession&&bulkText().length){e.preventDefault();e.returnValue=''}});
+  document.addEventListener('click',e=>{if(!localSaving||!e.target.closest?.('button'))return;e.preventDefault();e.stopImmediatePropagation();notify('Saving locally. Try again once the save completes.')},true);
+  document.addEventListener('submit',e=>{if(localSaving){e.preventDefault();e.stopImmediatePropagation();notify('A local save is still in progress. Try again.')}},true);
   automaticBackup();setInterval(updateWorkspaceSync,2000);
 }
 
 function workspaceShortcut(e){
-  if(!e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||e.repeat||e.isComposing||e.defaultPrevented||$('modal').open)return;
+  if(!storageReady||!e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||e.repeat||e.isComposing||e.defaultPrevented||$('modal').open)return;
   const k=String(e.key||'').toLowerCase();
   if(k==='n'||k==='m'){
     e.preventDefault();
@@ -1563,4 +1673,4 @@ function workspaceShortcut(e){
   if(map[k]){e.preventDefault();go(map[k])}
   else if(k==='f'){e.preventDefault();fullscreenWorkspace()}
 }
-function boot(){try{initUpgrade();const launch=new URLSearchParams(location.search).get('watchlist');if(launch==='suggested')view='recommend';else if(['recent','recent100','watchlist'].includes(launch)||!currentRepair())filter='Watchlist';if(launch==='recent'||launch==='recent100'||launch==='watchlist'){try{const url=new URL(location.href);url.searchParams.delete('watchlist');history.replaceState(null,'',url.href)}catch{}}render();checkReleaseAlerts();}catch(e){console.error('Watch History startup:',e);window.showStartupError(e);return}if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline support:',e));initCloud();queueCatalogue();setInterval(()=>{queueCatalogue(0);if(view==='library'&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary();checkReleaseAlerts();automaticBackup();runCatalogueRepair()},60000);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
+async function boot(){try{await initializeLocalStorage();initUpgrade();const launch=new URLSearchParams(location.search).get('watchlist');if(launch==='suggested')view='recommend';else if(['recent','recent100','watchlist'].includes(launch)||!currentRepair())filter='Watchlist';if(launch==='recent'||launch==='recent100'||launch==='watchlist'){try{const url=new URL(location.href);url.searchParams.delete('watchlist');history.replaceState(null,'',url.href)}catch{}}render();checkReleaseAlerts();}catch(e){console.error('Watch History startup:',e);window.showStartupError(e);return}if('serviceWorker'in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline support:',e));initCloud();queueCatalogue();setInterval(()=>{queueCatalogue(0);if(view==='library'&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary();checkReleaseAlerts();automaticBackup();runCatalogueRepair()},60000);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
