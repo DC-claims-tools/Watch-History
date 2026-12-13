@@ -1,4 +1,4 @@
-// Index Reminder Service v5 - Snooze, optional daily emails, Gmail API and recurring tasks
+// Index Reminder Service v6 - Optional private cross-device planner synchronization
 // UPGRADING? Add the Gmail API under Services (+) in Apps Script, replace Code.gs, and save.
 // Existing authorized Gmail API users: save and deploy a NEW VERSION of the existing web app. No reinstall or additional authorization is normally needed.
 // Do NOT rerun installation: stored recipient, key and trigger are retained.
@@ -131,6 +131,7 @@ function completePost_(q) {
       migrateStates_(r,r.completedAt);
       r.minutes.forEach(m=>{if(r.states[String(m)]==='pending')r.states[String(m)]='stopped'});
       p.setProperty(PREFIX+r.id,JSON.stringify(r));
+      try{plannerCompletion_(p,r,Date.now())}catch(_){console.error('Planner completion reconciliation will retry.');}
     }
     return completionPage_('Appointment completed','<p>All remaining reminders for this appointment have been stopped. Other appointments remain unchanged.</p><p><a href="https://dc-claims-tools.github.io/Watch-History/studio/">Open dashboard</a></p><p>Refresh the cloud schedule in your dashboard to update the local completion status.</p>');
   }finally{lock.releaseLock()}
@@ -209,11 +210,14 @@ function doPost(e) {
   try {
     const now=Date.now(),owner=p.getProperty('owner');
     if(!owner)throw Error('Run installReminderService in the script editor.');
-    if(request.action==='ping') return result_({ok:true,service:'personal-planner-reminders',version:2,offsets:OFFSETS,completion:true,customReminders:true,recurrence:true,advancedReminders:true,installed:!!p.getProperty('installed'),lastRun:p.getProperty('lastRun')||null});
+    if(request.action==='ping') return result_({ok:true,service:'personal-planner-reminders',version:2,offsets:OFFSETS,completion:true,customReminders:true,recurrence:true,advancedReminders:true,plannerSync:true,installed:!!p.getProperty('installed'),lastRun:p.getProperty('lastRun')||null});
     if(request.action==='list') {
       cleanup_(p,now);
       return result_({ok:true,offsets:OFFSETS,completion:true,events:readSeries_(p).filter(r=>!r.cancelled).map(publicSeries_).concat(readEvents_(p).filter(r=>!r.cancelled).sort((a,b)=>a.start-b.start).map(publicEvent_)),lastRun:p.getProperty('lastRun')||null,quota:remainingGmailBudget_(p,now),quotaKind:'plannerEstimate',advancedReminders:true,digestSettings:digestSettings_(p),digestStatus:digestStatus_(p)});
     }
+    if(request.action==='plannerRead')return result_(plannerRead_(p,now));
+    if(request.action==='plannerWrite')return result_(plannerWrite_(p,request.ops,now,request.epoch));
+    if(request.action==='plannerErase')return result_(plannerErase_(p,request));
     if(request.action==='digestSettings') {
       const settings=validateDigest_(request.settings);
       p.setProperty('digestSettingsV1',JSON.stringify(settings));
@@ -243,6 +247,7 @@ function sendDueReminders() {
   try{
     const now=Date.now(),owner=p.getProperty('owner');if(!owner)return;
     p.setProperty('lastRun',new Date(now).toISOString());cleanup_(p,now);
+    try{plannerRetry_(p,now,5)}catch(_){console.error('Planner synchronization retry deferred.');}
     const masters=readSeries_(p).filter(r=>!r.cancelled&&!r.paused),byId={};
     masters.forEach(r=>{byId[r.id]=r});
     materializeDue_(p,masters,now);
@@ -523,4 +528,162 @@ function sendDailyDigests_(p,owner,now){
     const html='<div style="background:#efedf5;padding:24px 10px;font-family:Arial,sans-serif;color:#272044"><div style="max-width:600px;margin:auto;background:white;border-radius:16px;overflow:hidden"><div style="background:#201744;color:white;padding:26px"><p style="font-size:11px;letter-spacing:3px;color:#c4b5fd">INDEX</p><h1 style="font-size:27px">'+esc_(title)+'</h1><p>'+esc_(day)+'</p></div><div style="padding:24px"><p style="font-size:16px;font-weight:bold">'+rows.length+' synchronized item'+(rows.length===1?'':'s')+'</p>'+(labels.length?labels.map(x=>'<div style="padding:12px;border:1px solid #e4def5;border-left:4px solid #6941c6;margin:8px 0;border-radius:7px"><strong>'+esc_(x.title)+'</strong><br><span style="font-size:12px;color:#655c78">'+esc_(x.at)+'</span></div>').join(''):'<p>Nothing to list.</p>')+(rows.length>100?'<p>Additional items: '+(rows.length-100)+'</p>':'')+'<p style="font-size:12px;color:#655c78">'+esc_(note)+'</p></div></div></div>';
     try{sendViaGmailApi_(owner,'Scheduled update',plain,html);status[type]=day;p.setProperty('digestStatusV1',JSON.stringify(status))}catch(err){console.error('Daily email failed. Will retry during the same day.');break}
   }
+}
+
+/* Shared allow-list for planner synchronization. No private notes, location, journal or credentials. */
+const PlannerSyncModel=(()=>{
+ const allowed=(v,a,f)=>a.includes(v)?v:f;
+ const idOK=s=>typeof s==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(s);
+ function project(x,Q){
+  if(!x||!idOK(x.id)||typeof x.title!=="string"||!x.title.trim()||x.title.length>500||!Q.validDate(x.date))throw Error("A synchronized item needs a valid identifier, date and title (up to 500 characters).");
+  const kind=x.kind==="Appointment"?"Appointment":"Task",time=String(x.time||""),zone=String(x.zone||"UTC");
+  if(time&&!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)||kind==="Appointment"&&!time||!/^[A-Za-z0-9_+\/-]{1,80}$/.test(zone))throw Error("Invalid item time or time zone.");
+  const start=time?Date.parse(x.startAt):NaN;
+  if(time&&!Number.isFinite(start))throw Error("A timed item needs a valid scheduled start. Edit and save it first.");
+  const recurrence=Q.normalize(x.recurrence,x.date),states=Object.create(null);
+  if(recurrence){
+   if(!time)throw Error("Recurring items require a time.");
+   const dates=Object.keys(x.occurrenceStates||{}).sort();
+   if(dates.length>365)throw Error("A recurring item can synchronize up to 365 recorded occurrence states. Your local data remains unchanged.");
+   for(const d of dates){const v=x.occurrenceStates[d];if(Q.validDate(d)&&["done","skip"].includes(v))states[d]=v}
+  }
+  return {id:x.id,title:x.title.trim(),kind,date:x.date,time,startAt:time?new Date(start).toISOString():"",zone,duration:Math.max(5,Math.min(1440,Math.round(Number(x.duration)||60))),category:allowed(x.category,["Personal","Appointment","Study","Fitness","Career","Errands","Project","Other"],"Personal"),priority:allowed(x.priority,["Normal","High","Low"],"Normal"),status:recurrence?"Planned":allowed(x.status,["Planned","In progress","Done"],"Planned"),recurrence,paused:!!(recurrence&&x.paused),emailReminders:x.emailReminders==="No"?"No":"Yes",reminderMinutes:Q.minutes(x.reminderMinutes),occurrenceStates:states};
+ }
+ const canonical=x=>x===null?null:JSON.stringify(x);
+ function schedule(x){return x?JSON.stringify([x.title,x.date,x.time,x.startAt,x.zone,x.recurrence,x.paused,x.emailReminders,x.reminderMinutes,x.status==="Done"]):null}
+ return {project,canonical,schedule,idOK};
+})();
+
+/* Planner data is stored separately from email reminder records. All endpoints
+   run after the existing connection-key check, under the existing script lock. */
+const PLAN_PREFIX='planner:v1:';
+const PLAN_MAX_BYTES=100000, PLAN_MAX_TOTAL=360000, PLAN_MAX_RECORDS=350, PLAN_MAX_RECORD=7800;
+function planBytes_(x){return Utilities.newBlob(String(x)).getBytes().length}
+function planSize_(all){let bytes=0,count=0,total=0;Object.keys(all).forEach(k=>{const n=planBytes_(k)+planBytes_(all[k]);total+=n;if(k.startsWith(PLAN_PREFIX)){bytes+=n;count++}});return {bytes,count,total,limit:PLAN_MAX_BYTES,maxRecords:PLAN_MAX_RECORDS}}
+function planVersion_(){return Utilities.getUuid().replace(/-/g,'')}
+function planEntry_(raw){const e=JSON.parse(raw);if(!e||!PlannerSyncModel.idOK(e.id)||typeof e.version!=='string'||!('task' in e))throw Error('Planner storage record is unreadable. Export local backup; no records were overwritten.');return e}
+function planPublic_(r){return {id:r.id,version:r.version,task:r.task,updated:r.updated,pending:!!r.pending,warning:r.warning||''}}
+function planPut_(p,r,all,checkLimit){
+ const key=PLAN_PREFIX+r.id,str=JSON.stringify(r);
+ if(planBytes_(str)>PLAN_MAX_RECORD)throw Error('This item exceeds the cloud record size limit. Local data is retained.');
+ if(checkLimit){const proposed={...all,[key]:str},a=planSize_(proposed);if(a.count>PLAN_MAX_RECORDS||a.bytes>PLAN_MAX_BYTES||a.total>PLAN_MAX_TOTAL)throw Error('Planner cloud storage limit reached. No local records were removed; keep a JSON backup.')}
+ p.setProperty(key,str);if(all)all[key]=str;
+}
+function planOccurrenceDiff_(old,next){
+ if(!next?.recurrence)return [];
+ const a=old?.occurrenceStates||{},b=next.occurrenceStates||{};
+ return [...new Set(Object.keys(a).concat(Object.keys(b)))].filter(d=>a[d]!==b[d]).map(d=>({date:d,state:b[d]||'reopen'}));
+}
+function planPending_(prior,next,initial){
+ if(initial)return null;
+ const old=prior?.task||null;
+ const pending=prior?.pending;
+ const schedule=!!pending?.schedule||PlannerSyncModel.schedule(old)!==PlannerSyncModel.schedule(next);
+ const dates=next?.recurrence?[...new Map((pending?.dates||[]).concat(planOccurrenceDiff_(old,next)).map(x=>[x.date,x])).values()]:[];
+ if(!schedule&&!dates.length)return null;
+ return {schedule,dates,reopen:!!pending?.reopen||old?.status==='Done'&&next?.status!=='Done'};
+}
+function planApplyPending_(p,r,now,all){
+ if(!r.pending||Number(r.retryAt||0)>now)return r;
+ const t=r.task,work=r.pending;
+ try{
+  if(work.schedule){
+   const raw=p.getProperty((t?.recurrence||p.getProperty(SERIES_PREFIX+r.id)?SERIES_PREFIX:PREFIX)+r.id);
+   const old=raw?JSON.parse(raw):null;
+   const want=t&&t.time&&t.emailReminders!=='No'&&t.status!=='Done'&&(t.recurrence||Date.parse(t.startAt)>now);
+   if(want){
+    const same=old&&!old.cancelled&&!old.completedAt&&old.title===t.title&&old.start===Date.parse(t.startAt)&&old.zone===t.zone&&JSON.stringify(old.minutes||[])===JSON.stringify(t.reminderMinutes)&&(!t.recurrence||JSON.stringify(old.rule)===JSON.stringify(t.recurrence)&&!!old.paused===t.paused);
+    if(!same){
+     const op={id:r.id,opId:planVersion_(),revision:Math.max(now,Number(old?.revision||0)+1),kind:'upsert',title:t.title,startAt:t.startAt,zone:t.zone,minutes:t.reminderMinutes};
+     if(t.recurrence)Object.assign(op,{recurrence:t.recurrence,date:t.date,time:t.time,paused:t.paused});
+     if(work.reopen&&old?.completedAt){op.reopen=true;op.reopenRevision=old.revision}
+     const res=sync_(p,op,now);
+     if(res.state==='completed'&&!t.recurrence){t.status='Done';r.version=planVersion_();r.updated=now}
+     else if(res.state!=='scheduled')throw Error('Reminder update needs review.');
+    }
+   }else if(old&&!old.cancelled&&!(old.completedAt&&t?.status==='Done')){
+    const res=sync_(p,{id:r.id,opId:planVersion_(),revision:Math.max(now,Number(old.revision||0)+1),kind:'cancel',recurrence:old.rule||null},now);
+    if(res.state!=='cancelled')throw Error('Reminder cancellation needs review.');
+   }
+   work.schedule=false;
+  }
+  if(t?.recurrence&&t.emailReminders!=='No'&&!t.paused){
+   const raw=p.getProperty(SERIES_PREFIX+r.id),master=raw?JSON.parse(raw):null;
+   if(master&&!master.cancelled){
+    while(work.dates.length){
+     const d=work.dates[0],start=wallStart_(d.date,t.time,t.zone);
+     if(Number.isFinite(start)&&start>=now-7*DAY&&start<=now+30*DAY&&PlannerRepeat.occurs(t.recurrence,t.date,d.date)){
+      const prior=p.getProperty(PREFIX+PlannerRepeat.id(r.id,d.date)),o=prior?JSON.parse(prior):null;
+      const res=syncOccurrence_(p,{id:PlannerRepeat.id(r.id,d.date),seriesId:r.id,date:d.date,occurrenceState:d.state,opId:planVersion_(),revision:Math.max(now,Number(o?.occRevision||0)+1)},now);
+      if(res.state!=='scheduled')throw Error('Occurrence update needs review.');
+     }
+     work.dates.shift();
+    }
+   }
+  }
+  r.pending=null;r.warning='';delete r.retryAt;
+ }catch(err){r.warning='Planner data saved; email reminder change is pending. Review the cloud reminder schedule.';r.retryAt=now+5*60000}
+ planPut_(p,r,all,false);return r;
+}
+function plannerCompletion_(p,event,now){
+ const id=event.seriesId||event.id,raw=p.getProperty(PLAN_PREFIX+id);if(!raw)return;
+ const r=planEntry_(raw),t=r.task;if(!t||r.pending?.reopen)return;
+ if(event.seriesId){
+  if(!t.recurrence||!event.date||!PlannerRepeat.occurs(t.recurrence,t.date,event.date)||wallStart_(event.date,t.time,t.zone)!==event.start)return;
+  if(t.occurrenceStates[event.date]==='done')return;
+  t.occurrenceStates[event.date]='done';
+ }else{
+  if(t.recurrence||Date.parse(t.startAt)!==event.start||t.status==='Done')return;
+  t.status='Done';
+ }
+ r.version=planVersion_();r.updated=now;planPut_(p,r,null,false);
+}
+function plannerRetry_(p,now,max){
+ if(!p.getProperty('plannerSyncUsedV1'))return;
+ const all=p.getProperties();let n=0;
+ for(const k of Object.keys(all)){if(!k.startsWith(PLAN_PREFIX)||n>=max)continue;const r=planEntry_(all[k]);if(r.pending&&Number(r.retryAt||0)<=now){planApplyPending_(p,r,now,all);n++}}
+}
+function plannerRead_(p,now){
+ // Recover a completion if the post-email callback was interrupted. This does
+ // not transfer any records into the planner that have not been opted in.
+ if(p.getProperty('plannerSyncUsedV1')){
+  const all=p.getProperties();
+  Object.keys(all).filter(k=>k.startsWith(PREFIX)).forEach(k=>{try{const r=JSON.parse(all[k]);if(r.completedAt&&!r.cancelled)plannerCompletion_(p,r,now)}catch(_){}});
+ }
+ const all=p.getProperties(),entries=Object.keys(all).filter(k=>k.startsWith(PLAN_PREFIX)).map(k=>planPublic_(planEntry_(all[k])));
+ return {ok:true,epoch:p.getProperty('plannerEpochV1')||'initial',entries,storage:planSize_(all)};
+}
+function plannerWrite_(p,ops,now,epoch){
+ if(epoch!==(p.getProperty('plannerEpochV1')||'initial'))throw Error('Cloud copies were reset. Disable synchronization and enable it again to explicitly merge your data.');
+ if(!Array.isArray(ops)||!ops.length||ops.length>10)throw Error('Invalid planner synchronization batch.');
+ const all=p.getProperties(),results=[];
+ for(const op of ops){
+  let id=op?.id;
+  try{
+   if(!PlannerSyncModel.idOK(id)||!(op.expected===null||typeof op.expected==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(op.expected))||!('task' in op))throw Error('Invalid planner sync operation.');
+   const key=PLAN_PREFIX+id,old=all[key]?planEntry_(all[key]):null;
+   const task=op.task===null?null:PlannerSyncModel.project(op.task,PlannerRepeat);
+   if(task&&task.id!==id)throw Error('Mismatched item identifier.');
+   if(task&&task.time&&wallStart_(task.date,task.time,task.zone)!==Date.parse(task.startAt))throw Error('Item time zone or scheduled time does not match. Edit and save it again.');
+   if(old&&PlannerSyncModel.canonical(old.task)===PlannerSyncModel.canonical(task)){results.push({id,state:'saved',entry:planPublic_(old)});continue}
+   if((old?.version||null)!==op.expected){results.push({id,state:'conflict',entry:old?planPublic_(old):null});continue}
+   if(!old&&!task){results.push({id,state:'saved',entry:null});continue}
+   const initial=!old&&op.importOnly===true;
+   const pending=planPending_(old,task,initial);
+   const r={id,version:planVersion_(),task,updated:now,pending,warning:''};
+   planPut_(p,r,all,true);p.setProperty('plannerSyncUsedV1','yes');
+   if(pending)try{planApplyPending_(p,r,now,all)}catch(_){r.warning='Planner data saved; email reminder update needs review.'}
+   results.push({id,state:'saved',entry:planPublic_(r)});
+  }catch(err){results.push({id,state:'error',error:String(err.message||'Cloud save failed.')})}
+ }
+ return {ok:true,results,storage:planSize_(all)};
+}
+
+function plannerErase_(p,request){
+ const epoch=p.getProperty('plannerEpochV1')||'initial';
+ if(request.confirm!=='erase-planner-copies'||request.epoch!==epoch)throw Error('Cloud copies changed. Refresh and try again.');
+ const next=planVersion_();p.setProperty('plannerEpochV1',next);
+ Object.keys(p.getProperties()).filter(k=>k.startsWith(PLAN_PREFIX)).forEach(k=>p.deleteProperty(k));
+ p.deleteProperty('plannerSyncUsedV1');
+ return {ok:true,epoch:next};
 }

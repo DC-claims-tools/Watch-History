@@ -11,7 +11,7 @@ function endpoint(s){
 }
 function key(s){let t=String(s||"").trim();if(!/^[a-fA-F0-9]{64}$/.test(t))throw Error("Paste the 64-character private connection key from your script execution log.");return t}
 try{let stored=localStorage.getItem(KEY);if(stored){let v=JSON.parse(stored);cfg={url:endpoint(v.url),token:key(v.token),remember:true}}}catch(err){cfg=null}
-function setCfg(c){cfg=c;verified=false;advanced=false;cloud=null;runId++;try{if(c?.remember)localStorage.setItem(KEY,JSON.stringify({url:c.url,token:c.token}));else localStorage.removeItem(KEY)}catch(err){message="Connection is available only in this session; browser storage was unavailable."}}
+function setCfg(c){if(cfg?.url!==c?.url)window.PlannerCloud?.connectionChanged();cfg=c;verified=false;advanced=false;cloud=null;runId++;try{if(c?.remember)localStorage.setItem(KEY,JSON.stringify({url:c.url,token:c.token}));else localStorage.removeItem(KEY)}catch(err){message="Connection is available only in this session; browser storage was unavailable."}}
 function queue(){if(!Array.isArray(S.data.reminderQueue))S.data.reminderQueue=[];return S.data.reminderQueue}
 function local(id){return S.data.tasks.find(r=>r.id===id)}
 function validTimed(r){return !!r?.time&&Number.isFinite(Date.parse(r.startAt))}
@@ -26,18 +26,20 @@ function enqueue(r,kind,remoteRev=0,reopen=false){
  save();
 }
 function onSaved(r,old){
+ if(window.PlannerCloud?.active){try{if(!old||window.PlannerSyncModel.schedule(window.PlannerCloud.project(r))!==window.PlannerSyncModel.schedule(window.PlannerCloud.project(old))){r.reminderStatus="pending";delete r.reminderError}}catch(_){r.reminderStatus="error";r.reminderError="Item saved locally; review Cloud sync for validation issues."}window.PlannerCloud.changed();return}
  // Existing unconnected appointments stay private unless explicitly synchronized.
  if(desired(r)){
   if(cfg||known(old)||known(r)){enqueue(r,"upsert",0,old?.status==="Done"&&old?.reminderStatus==="completed");if(cfg)void flush()}
  }else if(known(old)||known(r)){enqueue(r,"cancel");if(cfg)void flush()}
 }
-function onDelete(r){if(known(r)){enqueue(r,"cancel");if(cfg)void flush()}}
+function onDelete(r){if(window.PlannerCloud?.active){window.PlannerCloud.changed();return}if(known(r)){enqueue(r,"cancel");if(cfg)void flush()}}
 function enqueueOccurrence(seriesId,date,state){
  const id=Q.id(seriesId,date),old=queue().find(x=>x.id===id),rev=Math.max(Date.now(),Number(old?.revision||0)+1);
  S.data.reminderQueue=queue().filter(x=>x.id!==id);
  S.data.reminderQueue.push({id,seriesId,date,opId:S.uid(),revision:rev,kind:"occurrence",occurrenceState:state});save()
 }
 function onOccurrence(master,r,state){
+ if(window.PlannerCloud?.active){window.PlannerCloud.changed();return}
  if(master.emailReminders==="No"||(!cfg&&!known(master)))return;
  if(!known(master)&&cfg)enqueue(master,"upsert");
  enqueueOccurrence(master.id,r.date,state);if(cfg)void flush()
@@ -45,7 +47,7 @@ function onOccurrence(master,r,state){
 function applyOccurrenceRemote(remote){
  const master=local(remote?.seriesId);if(!master?.recurrence||!Q.validDate(remote.date))return;
  master.occurrenceStates=master.occurrenceStates||{};master.occurrenceRemote=master.occurrenceRemote||{};
- if(remote.completed)master.occurrenceStates[remote.date]="done";else if(remote.skipped)master.occurrenceStates[remote.date]="skip";else delete master.occurrenceStates[remote.date];
+ if(!window.PlannerCloud?.active){if(remote.completed)master.occurrenceStates[remote.date]="done";else if(remote.skipped)master.occurrenceStates[remote.date]="skip";else delete master.occurrenceStates[remote.date];}
  master.occurrenceRemote[remote.date]=remote;
 }
 const reminderLabel=x=>Q.label(Number.isInteger(x.minutes)?x.minutes:Math.round(Number(x.hours)*60));
@@ -64,7 +66,7 @@ async function api(action,extra={},connection=cfg){
 function display(text){message=text;try{render()}catch(err){say(text)}}
 function verifyVersion(p){if(p.service!=="personal-planner-reminders"||!p.installed)throw Error("Wrong or uninstalled reminder service.");if(p.version!==2||p.completion!==true||p.customReminders!==true||p.recurrence!==true)throw Error("Update your Apps Script to v4 before synchronizing. Copy the complete script, replace Code.gs, save, then deploy a new version. Your existing key and recipient are retained.")}
 async function ping(){const payload=await api("ping");verifyVersion(payload);advanced=payload.advancedReminders===true;verified=true;return payload}
-function applyRemote(r,event,state,revision){if(!r)return;r.reminderStatus=state;r.reminderRevision=event?.revision??revision;r.reminderEvent=event||null;delete r.reminderError;if(event?.series)r.paused=!!event.paused;if(state==="completed"){r.status="Done";}}
+function applyRemote(r,event,state,revision){if(!r)return;r.reminderStatus=state;r.reminderRevision=event?.revision??revision;r.reminderEvent=event||null;delete r.reminderError;if(event?.series)r.paused=!!event.paused;if(state==="completed"&&!window.PlannerCloud?.active){r.status="Done";}}
 
 async function flush(){
  if(!cfg||busy||!queue().length)return;
@@ -99,7 +101,7 @@ async function flush(){
  finally{busy=false;if(generation===runId){render();say(message)}}
 }
 async function connect(v){
- if(busy)return;let url,token;
+ if(busy||window.PlannerCloud?.inFlight){say("A synchronization request is in progress.");return}let url,token;
  try{url=endpoint(v.url);token=key(v.token)}catch(err){display(err.message);return}
  if(!confirm("Connect this planner to your personal Apps Script deployment? Timed appointments saved after connecting will send only the title, start time, time zone, recurrence rule, reminder preferences and event identifier to your private reminder service. No notes or location are sent."))return;
  busy=true;let temp={url,token,remember:v.remember==="yes"};
@@ -111,10 +113,10 @@ async function connect(v){
  finally{busy=false;render();say(message)}
  if(verified&&queue().length)await flush()
 }
-async function refreshCloud(){
+async function refreshCloud(quiet=false){
  if(!cfg||busy)return;
  busy=true;try{if(!verified)await ping();const p=await api("list");if(!Array.isArray(p.events))throw Error("Invalid cloud schedule response.");cloud=p;advanced=p.advancedReminders===true;for(const remote of p.events){if(remote.seriesId){if(!queue().some(op=>op.id===remote.id||op.id===remote.seriesId))applyOccurrenceRemote(remote);continue}const r=local(remote.id);if(r&&!queue().some(op=>op.id===r.id)&&Date.parse(r.startAt)===Date.parse(remote.startAt)&&Number(r.reminderRevision||0)<=remote.revision){applyRemote(r,remote,remote.completed?"completed":"scheduled",remote.revision)}}save();message="Cloud schedule retrieved."}catch(err){message=err.message;verified=false}
- finally{busy=false;render();say(message)}
+ finally{busy=false;if(!quiet){render();say(message)}}
 }
 async function testMail(){
  if(!cfg||busy)return;
@@ -176,7 +178,7 @@ async function action(a,b){
  if(!a.startsWith("gas-"))return false;
  if(a==="gas-copy-code"){await copyCode();return true}
  if(busy){say("A reminder request is already running.");return true}
- if(a==="gas-disconnect"){
+ if(a==="gas-disconnect"){if(window.PlannerCloud?.inFlight){say("A cloud synchronization request is in progress.");return true}
   if(confirm("Disconnect this browser? Existing cloud reminders will continue. Cancel them first if you no longer want emails.")){setCfg(null);message="Disconnected. Previously synchronized cloud reminders remain active.";render()}return true
  }
  if(a==="gas-test"){await testMail();return true}
@@ -205,5 +207,5 @@ function start(){
  // cloud appointments or imply that a local clear has cancelled scheduled emails.
  document.addEventListener("click",ev=>{let b=ev.target.closest?.('[data-act="clear"]');if(b&&(cfg||S.data.tasks.some(r=>r.reminderRevision)||queue().length)&&!confirm("Clearing local planner data does not cancel emails already scheduled in Google. Pending changes may be lost. Continue with local clearing?")){ev.preventDefault();ev.stopImmediatePropagation()}},true)
 }
-return {setup,appointment,eventStatus,onSaved,onDelete,onOccurrence,connect,saveDigest,action,start,get connected(){return !!cfg},get verified(){return verified},get pending(){return queue().length}};
+return {setup,appointment,eventStatus,onSaved,onDelete,onOccurrence,connect,saveDigest,action,start,refreshCloud,planRequest:(action,extra)=>{if(!["plannerRead","plannerWrite","plannerErase"].includes(action))throw Error("Invalid planner request");return api(action,extra)},get connectionId(){return cfg?.url||""},get syncBusy(){return busy},get connected(){return !!cfg},get verified(){return verified},get pending(){return queue().length}};
 })();
