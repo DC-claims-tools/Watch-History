@@ -404,6 +404,10 @@ function installNoteStyles(){
   .np-manage-row button{font-size:12px;padding:7px 9px}
   .np-note-form .note-editor{min-height:300px}
   .np-plain-note .note-editor{font-family:Consolas,ui-monospace,SFMono-Regular,monospace;line-height:1.5;font-size:14px;tab-size:4;resize:vertical;min-height:55dvh}
+  /* Keep individual notes in a centered, compact editor; bulk imports are unchanged. */
+  #modal.up-full-note:has(.np-plain-note){width:min(1100px,86vw);height:auto;max-height:84dvh;margin:auto}
+  #modal.up-full-note:has(.np-plain-note) #noteText{height:43dvh;min-height:180px}
+  @media(max-width:720px){#modal.up-full-note:has(.np-plain-note){width:94vw;max-height:86dvh}#modal.up-full-note:has(.np-plain-note) #noteText{height:38dvh;min-height:140px}}
   .np-plain-status{gap:8px;flex-wrap:wrap;margin-top:6px}
   .np-plain-status #noteCount{font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}
   .np-note-organization summary{cursor:pointer;margin:8px 0}
