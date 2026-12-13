@@ -368,6 +368,36 @@ function installNoteStyles(){
   .np-card-category{display:inline-block;align-self:flex-start;max-width:100%;overflow-wrap:anywhere;color:var(--accent);font-size:11px;font-weight:650;background:#27382f;border-radius:6px;padding:3px 8px}
   .np-card-category.uncategorized{color:var(--muted);background:var(--panel2)}
   .np-main .empty{margin-top:12px;padding:32px 16px}
+
+  /* Compact file explorer: collapsed imports do not render their individual notes. */
+  .np-file-list{display:grid;gap:8px;margin-top:12px;min-width:0}
+  .np-file-group,.np-single-file{background:var(--panel);border:1px solid var(--line);border-radius:10px;min-width:0;overflow:hidden}
+  .np-group-toggle{display:flex;width:100%;align-items:center;gap:10px;text-align:left;min-height:62px;padding:11px 13px;background:transparent;border:0;border-radius:0;color:var(--text)}
+  .np-group-toggle:hover,.np-file-open:hover{background:var(--panel2)}
+  .np-group-toggle:focus-visible,.np-file-open:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+  .np-chevron{width:14px;height:14px;flex:none;color:var(--muted);transition:transform .12s}
+  .np-group-toggle[aria-expanded=true] .np-chevron{transform:rotate(90deg)}
+  .np-folder-icon{width:24px;height:24px;flex:none;color:#d5ab60}
+  .np-file-icon{width:18px;height:18px;flex:none;color:var(--muted)}
+  .np-file-text{flex:1;min-width:0;display:grid;gap:3px}
+  .np-file-name{font-size:14px;font-weight:650;overflow-wrap:anywhere;line-height:1.4}
+  .np-file-meta{font-size:11px;color:var(--muted);line-height:1.45;overflow-wrap:anywhere}
+  .np-group-toggle .np-file-name{font-size:15px}
+  .np-group-body{border-top:1px solid var(--line);padding:4px 10px 10px 16px}
+  .np-file-row{display:flex;align-items:center;gap:6px;min-width:0}
+  .np-group-body .np-file-row+.np-file-row{border-top:1px solid var(--line)}
+  .np-file-open{flex:1;display:flex;align-items:center;gap:9px;min-width:0;padding:9px 8px;min-height:50px;text-align:left;background:transparent;border:0;border-radius:6px;color:var(--text)}
+  .np-file-actions{display:flex;align-items:center;gap:5px;flex:none;padding-right:5px}
+  .np-file-actions button,.np-group-actions button,.np-group-more{font-size:12px;padding:7px 10px;white-space:nowrap}
+  .np-file-actions .danger,.np-group-actions .danger{color:var(--text);border-color:var(--line)}
+  .np-file-actions .danger:hover,.np-group-actions .danger:hover{color:#e36b72;border-color:#e36b72}
+  .np-group-footer{border-top:1px solid var(--line);padding:10px 4px 0;margin-top:4px;display:grid;gap:7px}
+  .np-group-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+  .np-group-more{margin:8px 4px 2px}
+  .np-group-warning{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+  .np-single-file{padding:0 7px}
+  @media(max-width:520px){.np-group-toggle{padding:10px;gap:7px}.np-group-body{padding:3px 5px 8px}.np-file-open{gap:6px;padding:8px 4px}.np-file-actions button,.np-group-actions button{padding:7px 8px;font-size:11px}.np-file-actions{gap:4px;padding-right:1px}.np-file-name{font-size:13px}.np-group-toggle .np-file-name{font-size:14px}.np-single-file{padding:0 4px}}
+
   .np-manage-list{display:grid;gap:8px;margin-top:14px}
   .np-manage-row{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:10px;padding:10px;flex-wrap:wrap}
   .np-manage-row .grow{min-width:80px;overflow-wrap:anywhere}
@@ -1343,18 +1373,97 @@ async function trashCategoryNotes(categoryId){
   return true;
 }
 
+// Stable imported-batch folders; rename/move of a part does not change membership.
+const noteGroupExpansion=new Map(),noteGroupLimits=new Map(),NOTE_GROUP_PAGE=100;
+const NP_FOLDER_ICON='<svg class="np-folder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3z"/><path d="M3 10h18"/></svg>';
+const NP_FILE_ICON='<svg class="np-file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h4"/><path d="m11 11-2 2 2 2m3-4 2 2-2 2"/></svg>';
+const NP_CHEVRON='<svg class="np-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>';
+function noteGroupIsOpen(id){return noteGroupExpansion.has(id)?noteGroupExpansion.get(id):!!noteQuery.trim()}
+function toggleNoteGroup(id){
+  const expanded=!noteGroupIsOpen(id);noteGroupExpansion.set(id,expanded);
+  if(!expanded)noteGroupLimits.delete(id);
+  renderNoteList();$('np-toggle-'+id)?.focus();
+}
+function showMoreNoteGroup(id){
+  noteGroupLimits.set(id,(noteGroupLimits.get(id)||NOTE_GROUP_PAGE)+NOTE_GROUP_PAGE);
+  renderNoteList();($('np-more-'+id)||$('np-toggle-'+id))?.focus();
+}
+function noteFileExplorerEntries(visible,everyNote){
+  const members=new Map(),groups=new Map(),entries=[];
+  for(const t of everyNote){const key=t.noteBatch?.id;if(typeof key!=='string'||!/^note-batch-[a-zA-Z0-9_-]+$/.test(key))continue;if(!members.has(key))members.set(key,[]);members.get(key).push(t)}
+  for(const t of visible){
+    const b=noteBatchInfo(t);
+    if(!b){entries.push({type:'note',note:t});continue}
+    if(!groups.has(b.id)){
+      const entry={type:'batch',id:b.id,anchor:t,info:b,visible:[],members:members.get(b.id)||[]};
+      groups.set(b.id,entry);entries.push(entry);
+    }
+    groups.get(b.id).visible.push(t);
+  }
+  return entries;
+}
+function notePartLabel(info){const w=Math.max(2,String(info.total).length);return 'Part '+String(info.index).padStart(w,'0')+' of '+String(info.total).padStart(w,'0')}
+function renderNoteFileRow(t,inGroup=false){
+  const b=noteBatchInfo(t),part=b?notePartLabel(b):'',name=inGroup&&b&&t.title===b.name+' — '+part?part:t.title||'Untitled note',meta=[];
+  if(inGroup&&b&&name!==part)meta.push(part);
+  meta.push((typeof t.text==='string'?t.text.length:0).toLocaleString()+' characters');
+  if(noteCategoryFilter==='all')meta.push(noteCategoryName(t));
+  if(t.archived)meta.push('Archived');
+  if(t.pinned)meta.push('Pinned');
+  if(!inGroup)meta.push('Edited '+dateText(t.updatedAt));
+  const id=esc(t.id);
+  return '<div class="np-file-row'+(!inGroup?' np-single-file':'')+'"><button class="np-file-open" type="button" title="'+esc(t.title||name)+'" data-id="'+id+'" onclick="editNote(this.dataset.id)">'+NP_FILE_ICON+'<span class="np-file-text"><span class="np-file-name">'+esc(name)+'</span><span class="np-file-meta">'+esc(meta.join(' · '))+'</span></span></button><div class="np-file-actions"><button type="button" class="danger ghost" data-id="'+id+'" onclick="deleteNoteCard(this.dataset.id)">Delete</button><button type="button" class="ghost" data-id="'+id+'" onclick="copyNoteText(this.dataset.id)">Copy</button></div></div>';
+}
+function renderNoteGroup(entry){
+  const {id,anchor,info,members,visible}=entry,expanded=noteGroupIsOpen(id),batch=collectNoteBatch(anchor.id,false,members);
+  const totalChars=members.reduce((sum,t)=>sum+(typeof t.text==='string'?t.text.length:0),0),available=batch.available??members.length;
+  const detail=available.toLocaleString()+' / '+info.total.toLocaleString()+' parts · '+totalChars.toLocaleString()+' characters'+(visible.length!==members.length?' · '+visible.length.toLocaleString()+' shown':'')+(batch.state==='conflict'?' · Conflicting parts':!batch.ok?' · Incomplete':'');
+  let html='<section class="np-file-group"><button id="np-toggle-'+esc(id)+'" type="button" class="np-group-toggle" data-batch="'+esc(id)+'" aria-expanded="'+expanded+'" onclick="toggleNoteGroup(this.dataset.batch)">'+NP_CHEVRON+NP_FOLDER_ICON+'<span class="np-file-text"><span class="np-file-name">'+esc(info.name)+'</span><span class="np-file-meta">'+esc(detail)+'</span></span></button>';
+  if(expanded){
+    const sorted=visible.slice().sort((a,b)=>noteBatchInfo(a).index-noteBatchInfo(b).index||a.id.localeCompare(b.id)),limit=noteGroupLimits.get(id)||NOTE_GROUP_PAGE,anchorId=esc(anchor.id),disabled=batch.ok?'':' disabled';
+    html+='<div class="np-group-body">'+sorted.slice(0,limit).map(t=>renderNoteFileRow(t,true)).join('');
+    if(sorted.length>limit)html+='<button id="np-more-'+esc(id)+'" class="ghost np-group-more" data-batch="'+esc(id)+'" onclick="showMoreNoteGroup(this.dataset.batch)">Show '+Math.min(NOTE_GROUP_PAGE,sorted.length-limit)+' more parts ('+Math.min(limit,sorted.length)+' / '+sorted.length+' shown)</button>';
+    html+='<div class="np-group-footer">';
+    if(!batch.ok)html+='<div class="np-group-warning">'+esc(batch.error)+'</div>';
+    if(visible.length!==members.length)html+='<div class="np-group-warning">Group actions include all remaining parts, even those hidden by filters or moved to another category.</div>';
+    if(batch.ok&&totalChars>1000000)html+='<div class="np-group-warning">For large batches, Download file is recommended instead of copying everything to the clipboard.</div>';
+    html+='<div class="np-group-actions"><button type="button" class="ghost" data-id="'+anchorId+'" onclick="copyNoteBatch(this.dataset.id)"'+disabled+'>Copy all parts</button><button type="button" class="ghost" data-id="'+anchorId+'" onclick="downloadNoteBatch(this.dataset.id)"'+disabled+'>Download file</button><button type="button" class="danger ghost" data-id="'+anchorId+'" onclick="trashNoteGroup(this.dataset.id)"'+(batch.state==='conflict'?' disabled':'')+'>Delete group</button></div></div></div>';
+  }
+  return html+'</section>';
+}
+async function trashNoteGroup(anchorId){
+  if(view!=='notepad'||$('modal').open)return false;
+  const anchor=db.items[anchorId],info=noteBatchInfo(anchor);
+  if(!info||anchor.type!=='note'||anchor.trashedAt)return false;
+  const members=allNotes().filter(t=>t.noteBatch?.id===info.id),batch=collectNoteBatch(anchorId,false,members);
+  if(!members.length||batch.state==='conflict'){notify('The group has conflicting part information. Delete the affected notes individually.');return false}
+  const count=members.length,outside=noteCategoryFilter==='all'?0:members.filter(t=>noteCategoryId(t)!==noteCategoryFilter).length,archived=members.filter(t=>t.archived).length;
+  if(!confirm('Move all '+count.toLocaleString()+' remaining parts of "'+info.name+'" to the recycle bin?'
+    +(outside?'\n\nThis includes '+outside+' part(s) in other categories.':'')
+    +(archived?'\n\nThis includes '+archived+' archived part(s).':'')
+    +'\n\nOnly this imported group will be affected. Notes in other groups and the categories themselves remain unchanged. This change syncs across devices and can be restored from the recycle bin.'))return false;
+  const stamp=now(),saved=await mutateLibrary(draft=>{
+    const current=allNotes().filter(t=>t.noteBatch?.id===info.id);
+    if(current.length!==members.length||members.some(t=>draft.items[t.id]!==t))throw Error('This group changed. Review it and confirm again.');
+    for(const t of members){draft.items[t.id]={...t,trashedAt:stamp,updatedAt:localRecordStamp(t,draft.deleted[t.id])};delete draft.deleted[t.id]}
+  });
+  if(!saved.ok)return false;
+  noteGroupExpansion.delete(info.id);noteGroupLimits.delete(info.id);
+  scheduleSync(0);renderNoteList();notify(count.toLocaleString()+' parts moved to the recycle bin · syncing online');return true;
+}
+
 function renderNoteList(){
   const root=$('noteList');if(!root)return;
   if(!$('noteShelf')){const toolbar=$('noteSearch').parentElement,sel=document.createElement('select');sel.id='noteShelf';sel.setAttribute('aria-label','Note archive filter');sel.innerHTML='<option value="active">Active notes</option><option value="archive">Archived notes</option><option value="pinned">Pinned notes</option>';sel.value=noteShelf;sel.onchange=()=>{noteShelf=sel.value;renderNoteList()};toolbar.appendChild(sel)}
-  const notes=allNotes().filter(t=>noteShelf==='archive'?!!t.archived:noteShelf==='pinned'?!!t.pinned&&!t.archived:!t.archived),cats=allNoteCategories().sort((a,b)=>noteCategoryPath(a.id).localeCompare(noteCategoryPath(b.id))),counts=new Map();
+  const everyNote=allNotes(),notes=everyNote.filter(t=>noteShelf==='archive'?!!t.archived:noteShelf==='pinned'?!!t.pinned&&!t.archived:!t.archived),cats=allNoteCategories().sort((a,b)=>noteCategoryPath(a.id).localeCompare(noteCategoryPath(b.id))),counts=new Map();
   for(const t of notes){const id=noteCategoryId(t);counts.set(id,(counts.get(id)||0)+1)}
   if(noteCategoryFilter!=='all'&&noteCategoryFilter!==''&&!validNoteCategory(noteCategoryFilter))noteCategoryFilter='all';
   const filters=[{id:'all',title:'All notes',count:notes.length},...cats.map(c=>({id:c.id,title:noteCategoryPath(c.id),count:counts.get(c.id)||0})),{id:'',title:'Uncategorized',count:counts.get('')||0}];
   $('noteCategories').innerHTML=filters.map(c=>'<button type="button" class="np-cat '+(noteCategoryFilter===c.id?'active':'')+'" data-id="'+esc(c.id)+'" onclick="selectNoteCategory(this.dataset.id)"><span class="np-cat-name">'+esc(c.title)+'</span><span class="np-count">'+c.count+'</span></button>').join('');
-  const q=noteQuery.toLowerCase().trim(),current=filters.find(c=>c.id===noteCategoryFilter),visible=notes.filter(t=>(noteCategoryFilter==='all'||noteCategoryId(t)===noteCategoryFilter)&&(!q||[t.title,t.text,noteCategoryName(t)].some(v=>String(v||'').toLowerCase().includes(q)))).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(noteSort==='title'?a.title.localeCompare(b.title):String(b[noteSort==='created'?'addedAt':'updatedAt']||'').localeCompare(String(a[noteSort==='created'?'addedAt':'updatedAt']||''))||a.title.localeCompare(b.title)));
+  const q=noteQuery.toLowerCase().trim(),current=filters.find(c=>c.id===noteCategoryFilter),visible=notes.filter(t=>(noteCategoryFilter==='all'||noteCategoryId(t)===noteCategoryFilter)&&(!q||[t.title,t.noteBatch?.name,t.noteBatch?.filename,noteCategoryName(t),t.text].some(v=>String(v||'').toLowerCase().includes(q)))).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(noteSort==='title'?a.title.localeCompare(b.title):String(b[noteSort==='created'?'addedAt':'updatedAt']||'').localeCompare(String(a[noteSort==='created'?'addedAt':'updatedAt']||''))||a.title.localeCompare(b.title)));
   const deleteCount=categoryNotesToDelete(noteCategoryFilter).length;
   $('noteHeading').innerHTML='<div><h2>'+esc(current.title)+'</h2><div class="meta">'+visible.length+' notes</div></div><div class="row np-category-actions">'+(noteCategoryFilter!=='all'&&deleteCount?'<button type="button" class="danger ghost" data-category="'+esc(noteCategoryFilter)+'" onclick="trashCategoryNotes(this.dataset.category)" title="Move all notes in this category to the recycle bin">Delete all notes ('+deleteCount.toLocaleString()+')</button>':'')+'<button class="ghost" onclick="go(\'trash\')">Recycle bin</button></div>';
-  root.innerHTML=visible.length?'<div class="note-grid">'+visible.map(t=>'<article class="up-note '+noteColor(t)+'"><button class="note-card" data-id="'+esc(t.id)+'" onclick="editNote(this.dataset.id)"><span class="np-card-category">'+esc(noteCategoryName(t))+'</span><strong>'+esc(t.title||'Untitled note')+'</strong>'+(noteBatchInfo(t)?'<div class="meta">Part '+noteBatchInfo(t).index+' of '+noteBatchInfo(t).total+' · '+t.text.length.toLocaleString()+' characters</div>':'')+'<div class="note-preview">'+esc(t.text?t.text.slice(0,240)+(t.text.length>240?'…':''):'Empty note')+'</div><div class="meta">Edited '+esc(dateText(t.updatedAt))+'</div></button><div class="up-card-actions"><button type="button" class="danger ghost" data-id="'+esc(t.id)+'" onclick="deleteNoteCard(this.dataset.id)">Delete</button><button type="button" class="ghost" data-id="'+esc(t.id)+'" onclick="copyNoteText(this.dataset.id)">Copy</button></div></article>').join('')+'</div>':'<div class="empty"><h3>No matching notes</h3><button class="primary" onclick="editNote()">Create a note</button></div>';
+  root.innerHTML=visible.length?'<div class="np-file-list">'+noteFileExplorerEntries(visible,everyNote).map(entry=>entry.type==='batch'?renderNoteGroup(entry):renderNoteFileRow(entry.note)).join('')+'</div>':'<div class="empty"><h3>No matching notes</h3><button class="primary" onclick="editNote()">Create a note</button></div>';
 }
 function deleteNoteCard(id){
   if(view!=='notepad'||$('modal').open||db.items[id]?.type!=='note'||db.items[id].trashedAt)return false;
@@ -1432,22 +1541,37 @@ async function saveNoteBatch(text,name,categoryId,filename){
   scheduleSync(0);
   return {ok:true,batchId,firstId:rows[0].id,total:rows.length,characters:text.length};
 }
-function collectNoteBatch(anchorId){
+// Inspect batch metadata without concatenating the code unless explicitly copying.
+function collectNoteBatch(anchorId,combine=true,members=null){
   const anchor=db.items[anchorId],info=noteBatchInfo(anchor);
-  if(anchor?.type!=='note'||anchor.trashedAt||!info)return {ok:false,error:'This imported note is no longer available.'};
+  if(anchor?.type!=='note'||anchor.trashedAt||!info)return {ok:false,state:'conflict',error:'This imported note is no longer available.'};
   const found=new Map();
-  for(const t of Object.values(db.items)){
+  for(const t of members||allNotes()){
     if(t.type!=='note'||t.trashedAt||t.noteBatch?.id!==info.id)continue;
     const b=noteBatchInfo(t);
-    if(!b||b.total!==info.total||b.name!==info.name||b.filename!==info.filename||b.originalLength!==info.originalLength||found.has(b.index)||typeof t.text!=='string'||t.text.length>NOTE_PART_LIMIT)return {ok:false,info,error:'Conflicting part information. Combined export is unavailable.'};
+    if(!b||b.total!==info.total||b.name!==info.name||b.filename!==info.filename||b.originalLength!==info.originalLength||found.has(b.index)||typeof t.text!=='string'||t.text.length>NOTE_PART_LIMIT)return {ok:false,state:'conflict',info,error:'Conflicting part information. Combined export is unavailable.'};
     found.set(b.index,t);
   }
   const missing=[];
   for(let i=1;i<=info.total;i++)if(!found.has(i))missing.push(i);
-  if(missing.length)return {ok:false,info,available:found.size,missing,error:'Some parts are missing. Check sync or restore missing notes from the recycle bin before combining.'};
-  const rows=[...found.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]),text=rows.map(t=>t.text).join('');
-  return {ok:true,info,rows,text,characters:text.length};
+  if(missing.length)return {ok:false,state:'missing',info,available:found.size,missing,error:'Some parts are missing. Check sync or restore missing notes from the recycle bin before combining.'};
+  const rows=[...found.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]),result={ok:true,state:'complete',info,rows,available:rows.length,characters:rows.reduce((sum,t)=>sum+t.text.length,0)};
+  if(combine)result.text=rows.map(t=>t.text).join('');
+  return result;
 }
+// Download from individual chunks rather than allocate a second giant string.
+// Preserve a Unicode pair spanning two chunks after manual edits.
+function noteBatchBlobParts(rows){
+  const parts=[];
+  for(const row of rows){
+    let text=row.text;if(!text.length)continue;
+    if(parts.length){const prev=parts[parts.length-1],last=prev.charCodeAt(prev.length-1),first=text.charCodeAt(0);
+      if(last>=0xd800&&last<=0xdbff&&first>=0xdc00&&first<=0xdfff){parts[parts.length-1]=prev.slice(0,-1);text=prev.slice(-1)+text}}
+    parts.push(text);
+  }
+  return parts;
+}
+
 function bulkText(){
   const el=$('bulkNoteText'),session=bulkNoteSession;
   if(!el||!session)return '';
@@ -1507,12 +1631,12 @@ async function openBulkNoteImport(){
     session.saving=false;fields.forEach(el=>el.disabled=false);
     if(!result.ok){$('bulkNoteError').textContent=result.error;updateBulkPreview();return}
     bulkNoteSession=null;await closeModal();noteCategoryFilter=selected;noteQuery='';noteShelf='active';view='notepad';render();
-    notify(result.total+' '+(result.total===1?'note':'notes')+' saved on this device · syncing online');openNoteBatch(result.firstId);
+    notify(result.total+' '+(result.total===1?'note':'notes')+' saved as a group on this device · syncing online');
   };
   updateBulkPreview();
 }
 function renderBatchActions(anchorId){
-  const result=collectNoteBatch(anchorId),info=result.info;
+  const result=collectNoteBatch(anchorId,false),info=result.info;
   const detail=result.ok?result.rows.length+' / '+info.total+' parts available · '+result.characters.toLocaleString()+' characters':result.available!==undefined?result.available+' / '+info.total+' parts available':'';
   const missing=result.missing?.length?'<p class="muted">Missing parts: '+esc(result.missing.slice(0,30).join(', ')+(result.missing.length>30?', …':''))+'</p>':'';
   const changed=result.ok&&result.characters!==info.originalLength?'<p class="notice">The current combined character count differs from the original import. Export includes your latest edits.</p>':'';
@@ -1524,13 +1648,13 @@ async function openNoteBatch(anchorId){
 }
 function refreshNoteBatch(anchorId){if($('noteBatchStatus'))$('modalBody').innerHTML=renderBatchActions(anchorId)}
 async function copyNoteBatch(anchorId){
-  const result=collectNoteBatch(anchorId);if(!result.ok){refreshNoteBatch(anchorId);return}
+  const result=collectNoteBatch(anchorId);if(!result.ok){notify(result.error);refreshNoteBatch(anchorId);return}
   try{if(!navigator.clipboard?.writeText)throw Error('Clipboard unavailable');await navigator.clipboard.writeText(result.text);notify('Copied '+result.rows.length+' parts · '+result.characters.toLocaleString()+' characters');const el=$('noteBatchStatus');if(el)el.textContent='Complete text copied.'}
   catch{notify('Clipboard copy failed. Use Download combined file instead.');const el=$('noteBatchStatus');if(el)el.textContent='Clipboard unavailable. Download the combined file instead.'}
 }
 function downloadNoteBatch(anchorId){
-  const result=collectNoteBatch(anchorId);if(!result.ok){refreshNoteBatch(anchorId);return}
-  const url=URL.createObjectURL(new Blob([result.text],{type:'application/octet-stream'})),a=document.createElement('a');a.href=url;a.download=cleanBulkFilename(result.info.filename);a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  const result=collectNoteBatch(anchorId,false);if(!result.ok){notify(result.error);refreshNoteBatch(anchorId);return}
+  const url=URL.createObjectURL(new Blob(noteBatchBlobParts(result.rows),{type:'application/octet-stream'})),a=document.createElement('a');a.href=url;a.download=cleanBulkFilename(result.info.filename);a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   const el=$('noteBatchStatus');if(el)el.textContent='Download started · '+result.characters.toLocaleString()+' characters.';
 }
 
