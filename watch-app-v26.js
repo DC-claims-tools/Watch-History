@@ -4,6 +4,40 @@
 const ephemeralPreferences=new Map();
 const deviceStorage={getItem:k=>ephemeralPreferences.get(k)??null,setItem:(k,v)=>ephemeralPreferences.set(k,String(v)),removeItem:k=>ephemeralPreferences.delete(k)};
 let endingDeviceSession=false;
+const sessionAbort=new AbortController();
+let noteOpenSequence=0,noteLoading=false,idleTimer=null,lastInteraction=Date.now();
+const idleOptions=[1,5,10,15,30,0],requestedIdle=new URLSearchParams(location.search).get('idle');
+let idleMinutes=requestedIdle!==null&&idleOptions.includes(Number(requestedIdle))?Number(requestedIdle):5;
+function setIdleMinutes(value){
+ const n=Number(value);if(!idleOptions.includes(n))return;idleMinutes=n;
+ // Only the non-sensitive timeout option is retained in the URL.
+ const u=new URL(location.href);if(n===5)u.searchParams.delete('idle');else u.searchParams.set('idle',String(n));history.replaceState(null,'',u.href);
+ lastInteraction=Date.now();scheduleIdle();
+}
+function scheduleIdle(){
+ clearTimeout(idleTimer);if(!idleMinutes||endingDeviceSession)return;
+ idleTimer=setTimeout(checkIdle,Math.max(50,idleMinutes*60000-(Date.now()-lastInteraction)));
+}
+function checkIdle(){
+ if(endingDeviceSession||!idleMinutes)return false;
+ if(Date.now()-lastInteraction>=idleMinutes*60000){clearSession();return true}
+ scheduleIdle();return false;
+}
+function markInteraction(){if(endingDeviceSession||checkIdle())return;lastInteraction=Date.now();scheduleIdle()}
+function clearSession(){
+ if(endingDeviceSession)return;
+ const u=new URL(location.href);u.searchParams.set('cleared','1');
+ stopDeviceSession();
+ for(const id of ['main','modalBody','modalTitle','modalNotice','toast','nav','headerAction','cloudState','workspaceSync','currentSection']){const el=$(id);if(el)el.replaceChildren()}
+ $('menuStrip').style.display='none';if($('modal').open)$('modal').close();if($('navigationDrawer').open)$('navigationDrawer').close();
+ showClearedSession();location.replace(u.href);
+}
+function showClearedSession(){
+ $('menuStrip').style.display='none';
+ $('main').innerHTML='<section class="panel" style="max-width:460px;margin:12vh auto;padding:24px"><h2>Session cleared</h2><p class="muted">No library or note contents are loaded. Your Firebase records are unchanged.</p><button class="primary" type="button" onclick="resumeSession()">Resume</button></section>';
+}
+function resumeSession(){const u=new URL(location.href);u.searchParams.delete('cleared');location.replace(u.href)}
+
 const $=id=>document.getElementById(id), KEY='watch-history-v1', CONFIG='watch-history-config-v1';
 let db={items:{},deleted:{}},config={},view='library',filter='all',query='',sort='recent',activeId=null,searchSeq=0,cloud=null,unsub=null,user=null,syncError='',syncVerified=false,syncBusy=false,pendingWrites=0,syncLast='',installPrompt=null,toastTimer;
 try{config=JSON.parse(deviceStorage.getItem(CONFIG)||'{}')}catch(e){} if(!config||typeof config!=='object'||Array.isArray(config))config={};
@@ -51,7 +85,7 @@ let storageReady=false,storageQueue=Promise.resolve(),localSaving=0,localSaveErr
 let cloudRows=new Map(),serverGeneration=0,legacyCheckStarted=false,legacyStatus='';
 function queueStorageTask(action){const job=storageQueue.then(action,action);storageQueue=job.catch(()=>{});return job}
 function localRecordStamp(t,deleted=''){return new Date(Math.max(Date.now(),Math.max(Date.parse(t?.updatedAt)||0,Date.parse(deleted)||0)+1)).toISOString()}
-function rowsFromSnapshot(snap){const rows=new Map();snap.forEach(d=>rows.set(d.id,d.data()));return rows}
+
 function installCloudRows(rows){
  const previous=db,key=movieCredential();
  cloudRows=rows;db=WatchCloud.dataset(rows,previous,validRecord);
@@ -69,15 +103,15 @@ async function mutateLibrary(action){
    try{value=action(draft);if(value&&typeof value.then==='function')throw Error('Mutation must be synchronous')}finally{db=before}
    const edits=WatchCloud.changes(before,draft);
    if(!edits.length)return {ok:true,changed:false,value};
-   const result=await WatchCloud.commit(cloud.fs,cloud.f,SHARED_COLLECTION,new Map(cloudRows),edits);
+   const result=await cloud.rest.commit(new Map(cloudRows),edits);
    if(endingDeviceSession)return {ok:false,error:'Session ended'};
    const rows=new Map(cloudRows);
    for(const {id,record} of result.writes){if(record)rows.set(id,record);else rows.delete(id)}
    serverGeneration++;installCloudRows(rows);localSaveError='';syncError='';syncVerified=true;syncLast=now();
    if(result.fallback){legacyStatus='Deleted content erased. Old Firebase rules require an empty deletion marker until private deletion rules are published.';updateLegacyStatus()}
    return {ok:true,changed:true,value,fallback:result.fallback};
-  }catch(e){db=before;localSaveError=e?.message||'Firebase save failed';notify('Not saved: '+localSaveError);return {ok:false,error:localSaveError}}
- })}finally{localSaving--;updateSyncDisplay();scheduleSync(0)}
+  }catch(e){if(!endingDeviceSession){db=before;localSaveError=e?.message||'Firebase save failed';notify('Not saved: '+localSaveError);scheduleSync(0)}return {ok:false,error:e?.message||'Firebase save failed'}}
+ })}finally{localSaving--;if(!endingDeviceSession)updateSyncDisplay()}
 }
 async function deleteLocalRecord(id,expected){
  const result=await mutateLibrary(draft=>{
@@ -85,7 +119,7 @@ async function deleteLocalRecord(id,expected){
   delete draft.items[id];delete draft.deleted[id];
  });return result.ok;
 }
-function notify(s){const toast=$('toast'),inside=$('modalNotice'),target=$('modal').open&&inside?inside:toast;toast.classList.add('hidden');if(inside)inside.classList.add('hidden');target.textContent=s;target.classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>{toast.classList.add('hidden');if(inside)inside.classList.add('hidden')},3200)}
+function notify(s){if(endingDeviceSession)return;const toast=$('toast'),inside=$('modalNotice'),target=$('modal').open&&inside?inside:toast;toast.classList.add('hidden');if(inside)inside.classList.add('hidden');target.textContent=s;target.classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>{toast.classList.add('hidden');if(inside)inside.classList.add('hidden')},3200)}
 let saveReceipt=null;
 function copyTitle(id){return JSON.parse(JSON.stringify(db.items[id]))}
 async function save(t,{close=true,message='Changes'}={}){
@@ -109,7 +143,7 @@ function outsideNavigation(e){const d=$('navigationDrawer'),r=d.getBoundingClien
 $('navigationDrawer').addEventListener('pointerdown',e=>{navBackdropStart=outsideNavigation(e)});
 $('navigationDrawer').addEventListener('pointercancel',()=>{navBackdropStart=false});
 $('navigationDrawer').addEventListener('click',e=>{if(navBackdropStart&&outsideNavigation(e))closeNavigation();navBackdropStart=false});
-function go(v){closeNavigation();cancelSearch();filtersExpanded=false;view=v;query='';render();showMenuStrip();window.scrollTo(0,0);lastNavScroll=0;navScrollDistance=0;navScrollDirection=0}
+function go(v){if(endingDeviceSession)return;closeNavigation();cancelSearch();filtersExpanded=false;view=v;query='';render();showMenuStrip();window.scrollTo(0,0);lastNavScroll=0;navScrollDistance=0;navScrollDirection=0;if(v==='notepad')scheduleSync(0)}
 function old_render(){$('nav').innerHTML=navs.map(([v,label])=>`<button class="${view===v?'active':''}" ${view===v?'aria-current="page"':''} onclick="go('${v}')"><span>${label}</span><span class="nav-chevron" aria-hidden="true">›</span></button>`).join('');$('currentSection').textContent=navs.find(([v])=>v===view)?.[1]||'Library';$('cloudState').textContent=cloudStatus();if(view==='library')renderLibrary();else if(view==='discover')renderDiscover();else if(view==='history')renderHistory();else if(view==='statistics')renderStatistics();else if(view==='notepad')renderNotepad();else renderSettings()}
 function syncPanel(){
  if(localSaveError)return '<div class="panel" role="alert"><strong>Cloud save failed</strong><p class="error">'+esc(localSaveError)+'</p></div>';
@@ -429,7 +463,7 @@ function selectNoteCategory(id){
 }
 function renderNotepad(){
   installNoteStyles();
-  $('main').innerHTML=renderPageHeader('Your space','Notepad','',`<div class="row np-header-actions"><button class="ghost" onclick="openBulkNoteImport()">Bulk import</button><button class="primary" onclick="editNote()">+ New note</button></div>`)+`<div id="notepadSync">${syncPanel()}</div><div class="np-workspace"><aside class="np-sidebar" aria-label="Note categories"><div class="np-sidebar-head"><strong>Categories</strong><button type="button" onclick="manageNoteCategories()">Manage</button></div><div id="noteCategories" class="np-categories"></div></aside><section class="np-main" aria-label="Notes"><div id="noteHeading" class="np-head"></div><div class="toolbar"><input id="noteSearch" type="search" placeholder="Search notes…" aria-label="Search notes" value="${esc(noteQuery)}" oninput="noteQuery=this.value;renderNoteList()"><select aria-label="Sort notes" onchange="noteSort=this.value;renderNoteList()"><option value="recent" ${noteSort==='recent'?'selected':''}>Recently edited</option><option value="title" ${noteSort==='title'?'selected':''}>Title A–Z</option><option value="created" ${noteSort==='created'?'selected':''}>Recently created</option></select></div><div id="noteList"></div><p class="notice">Notes and categories are public until owner-only rules are published. Do not enter passwords or sensitive information.</p></section></div>`;
+  $('main').innerHTML=renderPageHeader('Your space','Notepad','',`<div class="row np-header-actions"><button class="ghost" onclick="openBulkNoteImport()">Bulk import</button><button class="primary" onclick="editNote()">+ New note</button></div>`)+`<div id="notepadSync">${syncPanel()}</div><div class="np-workspace"><aside class="np-sidebar" aria-label="Note categories"><div class="np-sidebar-head"><strong>Categories</strong><button type="button" onclick="manageNoteCategories()">Manage</button></div><div id="noteCategories" class="np-categories"></div></aside><section class="np-main" aria-label="Notes"><div id="noteHeading" class="np-head"></div><div class="toolbar"><input id="noteSearch" type="search" placeholder="Search titles or filenames…" aria-label="Search note titles or filenames" value="${esc(noteQuery)}" oninput="noteQuery=this.value;renderNoteList()"><select aria-label="Sort notes" onchange="noteSort=this.value;renderNoteList()"><option value="recent" ${noteSort==='recent'?'selected':''}>Recently edited</option><option value="title" ${noteSort==='title'?'selected':''}>Title A–Z</option><option value="created" ${noteSort==='created'?'selected':''}>Recently created</option></select></div><div id="noteList"></div><p class="notice">Notes and categories are public until owner-only rules are published. Do not enter passwords or sensitive information.</p></section></div>`;
   renderNoteList();
 }
 function old_renderNoteList(){
@@ -441,9 +475,9 @@ function old_renderNoteList(){
   $('noteCategories').innerHTML=filters.map(c=>`<button type="button" class="np-cat ${noteCategoryFilter===c.id?'active':''}" aria-pressed="${noteCategoryFilter===c.id}" data-category="${esc(c.id)}" onclick="selectNoteCategory(this.dataset.category)"><span aria-hidden="true">${c.id==='all'?'≡':c.id===''?'–':'▱'}</span><span class="np-cat-name">${esc(c.title)}</span><span class="np-count">${c.count}</span></button>`).join('');
   const current=filters.find(c=>c.id===noteCategoryFilter);
   const q=noteQuery.toLowerCase().trim();
-  const visible=notes.filter(t=>(noteCategoryFilter==='all'||noteCategoryId(t)===noteCategoryFilter)&&(!q||[t.title,t.text,noteCategoryName(t)].some(v=>String(v||'').toLowerCase().includes(q)))).sort((a,b)=>noteSort==='title'?String(a.title||'').localeCompare(String(b.title||''),undefined,{sensitivity:'base'}):String(b[noteSort==='created'?'addedAt':'updatedAt']||'').localeCompare(String(a[noteSort==='created'?'addedAt':'updatedAt']||'')));
+  const visible=notes.filter(t=>(noteCategoryFilter==='all'||noteCategoryId(t)===noteCategoryFilter)&&(!q||[t.title,noteCategoryName(t)].some(v=>String(v||'').toLowerCase().includes(q)))).sort((a,b)=>noteSort==='title'?String(a.title||'').localeCompare(String(b.title||''),undefined,{sensitivity:'base'}):String(b[noteSort==='created'?'addedAt':'updatedAt']||'').localeCompare(String(a[noteSort==='created'?'addedAt':'updatedAt']||'')));
   $('noteHeading').innerHTML=`<div><h2>${esc(current.title)}</h2><div class="meta">${visible.length}${q?' of '+current.count:''} ${visible.length===1?'note':'notes'}</div></div>${q?'<button class="ghost" type="button" onclick="noteQuery=\'\';$(\'noteSearch\').value=\'\';renderNoteList()">Clear search</button>':''}`;
-  root.innerHTML=visible.length?`<div class="note-grid">${visible.map(t=>`<button class="note-card" type="button" data-note="${esc(t.id)}" onclick="editNote(this.dataset.note)"><span class="np-card-category ${noteCategoryId(t)?'':'uncategorized'}">${esc(noteCategoryName(t))}</span><strong>${esc(t.title||'Untitled note')}</strong><div class="note-preview">${esc(t.text||'Empty note')}</div><div class="meta">Edited ${esc(dateText(t.updatedAt))}</div></button>`).join('')}</div>`:`<div class="empty"><h3>${q?'No matching notes':'No notes here yet'}</h3><p>${q?'Try another search or choose All notes.':'Create a note in this category.'}</p>${q?'':'<button class="primary" type="button" onclick="editNote()">Create a note</button>'}</div>`;
+  root.innerHTML=visible.length?`<div class="note-grid">${visible.map(t=>`<button class="note-card" type="button" data-note="${esc(t.id)}" onclick="editNote(this.dataset.note)"><span class="np-card-category ${noteCategoryId(t)?'':'uncategorized'}">${esc(noteCategoryName(t))}</span><strong>${esc(t.title||'Untitled note')}</strong><div class="note-preview">${'Contents load on open'}</div><div class="meta">Edited ${esc(dateText(t.updatedAt))}</div></button>`).join('')}</div>`:`<div class="empty"><h3>${q?'No matching notes':'No notes here yet'}</h3><p>${q?'Try another search or choose All notes.':'Create a note in this category.'}</p>${q?'':'<button class="primary" type="button" onclick="editNote()">Create a note</button>'}</div>`;
 }
 function old_manageNoteCategories(){
   activeId=null;
@@ -477,49 +511,36 @@ function scheduleSync(delay=250){
 }
 function retrySync(){scheduleSync(retryDelay);retryDelay=Math.min(retryDelay*2,60000)}
 function old_repaintRemote(){if(view==='library'||view==='history'||view==='statistics')render();else if(view==='notepad')renderNoteList();else updateSyncDisplay();if(activeId&&!db.items[activeId])closeModal()}
-function watchShared(){
- if(unsub||!cloud)return;
- const {fs,f}=cloud;
- unsub=fs.onSnapshot(fs.collection(f,SHARED_COLLECTION),{includeMetadataChanges:true},snapshot=>{
-  if(snapshot.metadata.fromCache||snapshot.metadata.hasPendingWrites||endingDeviceSession)return;
-  const generation=serverGeneration,rows=rowsFromSnapshot(snapshot);
-  queueStorageTask(async()=>{
-   if(endingDeviceSession)return;
-   if(generation!==serverGeneration){scheduleSync(0);return}
-   const changed=installCloudRows(rows);hasServerSnapshot=true;syncVerified=true;syncError='';syncLast=now();retryDelay=2000;
-   if(changed){repaintRemote();queueCatalogue()}else updateSyncDisplay();
-  });
- },err=>{syncError=err.message||String(err);syncVerified=false;hasServerSnapshot=false;unsub=null;updateSyncDisplay();if(err.code!=='permission-denied')retrySync()});
-}
 async function syncNow(){
  if(endingDeviceSession||!storageReady||navigator.onLine===false||syncBusy)return;
  if(!cloud){await initCloud();return}
  syncBusy=true;syncRequested=false;
  try{
   await queueStorageTask(async()=>{
-   const {fs,f}=cloud,snap=await fs.getDocsFromServer(fs.collection(f,SHARED_COLLECTION));
+   const rows=await cloud.rest.list();
    if(endingDeviceSession)return;
-   serverGeneration++;const changed=installCloudRows(rowsFromSnapshot(snap));
+   serverGeneration++;const changed=installCloudRows(rows);
    hasServerSnapshot=true;syncVerified=true;syncError='';syncLast=now();retryDelay=2000;
-   watchShared();confirmSaveReceipt();if(changed)repaintRemote();else updateSyncDisplay();
+   confirmSaveReceipt();if(changed)repaintRemote();else updateSyncDisplay();
   });
   if(hasServerSnapshot&&!legacyCheckStarted){legacyCheckStarted=true;checkLegacyCopies().catch(e=>{legacyStatus='Old browser storage could not be checked: '+String(e.message||e);updateLegacyStatus()})}
   queueCatalogue();
  }catch(e){
+  if(endingDeviceSession)return;
   syncError=e.message||String(e);syncVerified=false;hasServerSnapshot=false;
   if(e.code==='permission-denied'){if(unsub){unsub();unsub=null}installCloudRows(new Map());repaintRemote()}
   else retrySync();
- }finally{syncBusy=false;updateSyncDisplay();if(syncRequested)scheduleSync(0)}
+ }finally{syncBusy=false;if(!endingDeviceSession){updateSyncDisplay();if(syncRequested)scheduleSync(0)}}
 }
 async function initCloud(){
  if(!storageReady||cloudStarting||cloud||navigator.onLine===false||endingDeviceSession)return;
  cloudStarting=true;try{
   const base='https://www.gstatic.com/firebasejs/12.0.0/';
-  const [app,fs,authmod]=await Promise.all([import(base+'firebase-app.js'),import(base+'firebase-firestore.js'),import(base+'firebase-auth.js')]);
+  const [app,authmod]=await Promise.all([import(base+'firebase-app.js'),import(base+'firebase-auth.js')]);
   const instance=app.getApps().find(a=>a.name==='watch-history-public')||app.initializeApp(config.firebase,'watch-history-public');
   if(endingDeviceSession)return;
   const auth=authmod.initializeAuth(instance,{persistence:authmod.inMemoryPersistence,popupRedirectResolver:authmod.browserPopupRedirectResolver});
-  cloud={fs,f:fs.initializeFirestore(instance,{localCache:fs.memoryLocalCache()}),auth,authmod};
+  cloud={auth,authmod,rest:WatchCloud.client(config.firebase,()=>auth.currentUser?.getIdToken()||Promise.resolve(''),sessionAbort.signal)};
   await auth.authStateReady();scheduleSync(0);
  }catch(e){syncError=e.message||String(e);retrySync()}finally{cloudStarting=false;updateSyncDisplay()}
 }
@@ -536,7 +557,7 @@ async function secureSignOut(){
 function pushRecord(){queueCatalogue()}
 window.addEventListener('online',()=>{scheduleSync(0);queueCatalogue(0)});
 window.addEventListener('offline',()=>{syncVerified=false;updateSyncDisplay()});
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&storageReady&&!endingDeviceSession){scheduleSync(0);queueCatalogue(0)}});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&storageReady&&!endingDeviceSession&&!checkIdle()){scheduleSync(0);queueCatalogue(0)}});
 const RELEASE_ALERT_KEY='watch-history-release-alerts-v1';let releaseAlertSeen={};try{releaseAlertSeen=JSON.parse(deviceStorage.getItem(RELEASE_ALERT_KEY)||'{}')||{}}catch(e){}if(typeof releaseAlertSeen!=='object'||Array.isArray(releaseAlertSeen))releaseAlertSeen={};
 function checkReleaseAlerts(){/* Notifications remain available in the Notifications tab. */}
 
@@ -917,7 +938,7 @@ async function refreshMissingRuntimes(button){button.disabled=true;let n=0;const
 function renderGlobal(){ $('main').innerHTML=renderPageHeader('','Global search','')+'<div class="toolbar"><input id="globalQuery" type="search" placeholder="Search titles, viewing notes and Notepad…" value="'+esc(globalQuery)+'" oninput="globalQuery=this.value;globalResults()"></div><div id="globalResults"></div>';globalResults()}
 function globalResults(){
   const q=globalQuery.trim().toLowerCase(),root=$('globalResults');if(!q){root.innerHTML='<div class="empty">Type to search across your workspace.</div>';return}
-  const ts=all().filter(t=>[t.title,t.notes,...(t.aliases||[])].some(v=>String(v||'').toLowerCase().includes(q))),ns=allNotes().filter(t=>[t.title,t.text,noteCategoryName(t)].some(v=>String(v||'').toLowerCase().includes(q)));
+  const ts=all().filter(t=>[t.title,t.notes,...(t.aliases||[])].some(v=>String(v||'').toLowerCase().includes(q))),ns=allNotes().filter(t=>[t.title,noteCategoryName(t)].some(v=>String(v||'').toLowerCase().includes(q)));
   root.innerHTML='<div class="panel"><h3>Titles ('+ts.length+')</h3>'+ts.map(t=>'<div class="historyline"><strong>'+esc(t.title)+'</strong><button data-id="'+esc(t.id)+'" onclick="openDetail(this.dataset.id)">Open</button></div>').join('')+'</div><div class="panel"><h3>Notes ('+ns.length+')</h3>'+ns.map(t=>'<div class="historyline"><div class="grow"><strong>'+esc(t.title)+'</strong><div class="meta">'+esc(noteCategoryName(t))+'</div></div><button data-id="'+esc(t.id)+'" onclick="go(\'notepad\');editNote(this.dataset.id)">Open</button></div>').join('')+'</div><button class="primary" onclick="const q=globalQuery;go(\'discover\');$(\'catalogQuery\').value=q;queueSearch(q,searchKind,true)">Search online catalogue</button>';
 }
 async function enrichTitle(id){
@@ -1226,8 +1247,7 @@ async function addSuggestedWatchlist(button){
   const say=s=>{if($('suggestedStatus')===status)status.textContent=s};
   try{
     say('Checking your online library before adding titles…');
-    const fs=cloud.fs,col=fs.collection(cloud.f,SHARED_COLLECTION),snapshot=await fs.getDocsFromServer(col);
-    await queueStorageTask(()=>{serverGeneration++;installCloudRows(rowsFromSnapshot(snapshot));hasServerSnapshot=true});
+    await queueStorageTask(async()=>{const rows=await cloud.rest.list();if(endingDeviceSession)throw Error('Session ended');serverGeneration++;installCloudRows(rows);hasServerSnapshot=true});
     for(const [i,p] of selected.entries()){
       say('Checking '+(i+1)+' of '+selected.length+': '+p[1]+'…');
       if(suggestedExisting(p)){skipped++;continue}
@@ -1350,7 +1370,7 @@ function notePartLabel(info){const w=Math.max(2,String(info.total).length);retur
 function renderNoteFileRow(t,inGroup=false){
   const b=noteBatchInfo(t),part=b?notePartLabel(b):'',name=inGroup&&b&&t.title===b.name+' — '+part?part:t.title||'Untitled note',meta=[];
   if(inGroup&&b&&name!==part)meta.push(part);
-  meta.push((typeof t.text==='string'?t.text.length:0).toLocaleString()+' characters');
+  meta.push(Number.isSafeInteger(t.textLength)?t.textLength.toLocaleString()+' characters':'Contents on demand');
   if(noteCategoryFilter==='all')meta.push(noteCategoryName(t));
   if(t.archived)meta.push('Archived');
   if(t.pinned)meta.push('Pinned');
@@ -1360,7 +1380,7 @@ function renderNoteFileRow(t,inGroup=false){
 }
 function renderNoteGroup(entry){
   const {id,anchor,info,members,visible}=entry,expanded=noteGroupIsOpen(id),batch=collectNoteBatch(anchor.id,false,members);
-  const totalChars=members.reduce((sum,t)=>sum+(typeof t.text==='string'?t.text.length:0),0),available=batch.available??members.length;
+  const totalChars=members.every(t=>Number.isSafeInteger(t.textLength))?members.reduce((sum,t)=>sum+t.textLength,0):info.originalLength,available=batch.available??members.length;
   const detail=available.toLocaleString()+' / '+info.total.toLocaleString()+' parts · '+totalChars.toLocaleString()+' characters'+(visible.length!==members.length?' · '+visible.length.toLocaleString()+' shown':'')+(batch.state==='conflict'?' · Conflicting parts':!batch.ok?' · Incomplete':'');
   let html='<section class="np-file-group"><button id="np-toggle-'+esc(id)+'" type="button" class="np-group-toggle" data-batch="'+esc(id)+'" aria-expanded="'+expanded+'" onclick="toggleNoteGroup(this.dataset.batch)">'+NP_CHEVRON+NP_FOLDER_ICON+'<span class="np-file-text"><span class="np-file-name">'+esc(info.name)+'</span><span class="np-file-meta">'+esc(detail)+'</span></span></button>';
   if(expanded){
@@ -1404,7 +1424,7 @@ function renderNoteList(){
   if(noteCategoryFilter!=='all'&&noteCategoryFilter!==''&&!validNoteCategory(noteCategoryFilter))noteCategoryFilter='all';
   const filters=[{id:'all',title:'All notes',count:notes.length},...cats.map(c=>({id:c.id,title:noteCategoryPath(c.id),count:counts.get(c.id)||0})),{id:'',title:'Uncategorized',count:counts.get('')||0}];
   $('noteCategories').innerHTML=filters.map(c=>'<button type="button" class="np-cat '+(noteCategoryFilter===c.id?'active':'')+'" data-id="'+esc(c.id)+'" onclick="selectNoteCategory(this.dataset.id)"><span class="np-cat-name">'+esc(c.title)+'</span><span class="np-count">'+c.count+'</span></button>').join('');
-  const q=noteQuery.toLowerCase().trim(),current=filters.find(c=>c.id===noteCategoryFilter),visible=notes.filter(t=>(noteCategoryFilter==='all'||noteCategoryId(t)===noteCategoryFilter)&&(!q||[t.title,t.noteBatch?.name,t.noteBatch?.filename,noteCategoryName(t),t.text].some(v=>String(v||'').toLowerCase().includes(q)))).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(noteSort==='title'?a.title.localeCompare(b.title):String(b[noteSort==='created'?'addedAt':'updatedAt']||'').localeCompare(String(a[noteSort==='created'?'addedAt':'updatedAt']||''))||a.title.localeCompare(b.title)));
+  const q=noteQuery.toLowerCase().trim(),current=filters.find(c=>c.id===noteCategoryFilter),visible=notes.filter(t=>(noteCategoryFilter==='all'||noteCategoryId(t)===noteCategoryFilter)&&(!q||[t.title,t.noteBatch?.name,t.noteBatch?.filename,noteCategoryName(t)].some(v=>String(v||'').toLowerCase().includes(q)))).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(noteSort==='title'?a.title.localeCompare(b.title):String(b[noteSort==='created'?'addedAt':'updatedAt']||'').localeCompare(String(a[noteSort==='created'?'addedAt':'updatedAt']||''))||a.title.localeCompare(b.title)));
   const deleteCount=categoryNotesToDelete(noteCategoryFilter).length;
   $('noteHeading').innerHTML='<div><h2>'+esc(current.title)+'</h2><div class="meta">'+visible.length+' notes</div></div><div class="row np-category-actions">'+(noteCategoryFilter!=='all'&&deleteCount?'<button type="button" class="danger ghost" data-category="'+esc(noteCategoryFilter)+'" onclick="trashCategoryNotes(this.dataset.category)" title="Permanently delete all notes in this category to the recycle bin">Delete all notes ('+deleteCount.toLocaleString()+')</button>':'')+'<button class="ghost" onclick="go(\'trash\')">Recycle bin</button></div>';
   root.innerHTML=visible.length?'<div class="np-file-list">'+noteFileExplorerEntries(visible,everyNote).map(entry=>entry.type==='batch'?renderNoteGroup(entry):renderNoteFileRow(entry.note)).join('')+'</div>':'<div class="empty"><h3>No matching notes</h3><button class="primary" onclick="editNote()">Create a note</button></div>';
@@ -1413,18 +1433,27 @@ function deleteNoteCard(id){
   if(view!=='notepad'||$('modal').open||db.items[id]?.type!=='note'||db.items[id].trashedAt)return false;
   return moveToTrash(id);
 }
+async function readNoteBody(meta,requestSignal){
+ if(endingDeviceSession||!cloud||!hasServerSnapshot||navigator.onLine===false)throw Error('Connect to Firebase to open the note.');
+ const text=await cloud.rest.body(meta,cloudRows.get(meta.id),requestSignal);
+ if(endingDeviceSession||requestSignal?.aborted)throw Error('Session ended');
+ return text;
+}
+async function copyRequestedText(loader){
+ if(!navigator.clipboard)throw Error('Clipboard unavailable');
+ if(typeof ClipboardItem==='function'&&navigator.clipboard.write){
+  let count=0;
+  const work=Promise.resolve().then(loader).then(text=>{if(endingDeviceSession)throw Error('Session ended');count=text.length;return new Blob([text],{type:'text/plain'})});
+  try{await navigator.clipboard.write([new ClipboardItem({'text/plain':work})]);return count}
+  catch(e){await work.catch(()=>{});throw e}
+ }
+ const text=await loader();if(endingDeviceSession)throw Error('Session ended');
+ await navigator.clipboard.writeText(text);return text.length;
+}
 async function copyNoteText(id){
-  const t=db.items[id];
-  if(t?.type!=='note'||t.trashedAt||typeof t.text!=='string')return false;
-  try{
-    if(!navigator.clipboard?.writeText)throw Error('Clipboard unavailable');
-    await navigator.clipboard.writeText(t.text);
-    notify('Copied '+t.text.length.toLocaleString()+' characters');
-    return true;
-  }catch{
-    notify('Unable to copy. Open the note and copy the text manually.');
-    return false;
-  }
+ const t=db.items[id];if(t?.type!=='note'||t.trashedAt)return false;
+ try{const count=await copyRequestedText(()=>readNoteBody(t));notify('Copied '+count.toLocaleString()+' characters');return true}
+ catch(e){if(!endingDeviceSession){notify('Could not copy: '+String(e.message||e)+'. Open the note to copy manually.');scheduleSync(0)}return false}
 }
 async function toggleEditorNoteFlag(key){
   if(!noteSession||!['pinned','archived'].includes(key)||!await flushNote(true))return;
@@ -1476,26 +1505,26 @@ async function saveNoteBatch(text,name,categoryId,filename){
     if(rows.some(t=>draft.items[t.id]||draft.deleted[t.id]))throw Error('Batch identifier conflict. Please retry.');
     for(const t of rows)draft.items[t.id]=t;
   });
-  if(!saved.ok)return {ok:false,error:'Unable to save the entire batch. Nothing was added. Your import text is still here. '+saved.error};
+  if(!saved.ok)return {ok:false,error:'Unable to confirm the entire batch. Your import text is still here. '+saved.error};
   scheduleSync(0);
   return {ok:true,batchId,firstId:rows[0].id,total:rows.length,characters:text.length};
 }
 // Inspect batch metadata without concatenating the code unless explicitly copying.
-function collectNoteBatch(anchorId,combine=true,members=null){
+function collectNoteBatch(anchorId,combine=false,members=null){
   const anchor=db.items[anchorId],info=noteBatchInfo(anchor);
   if(anchor?.type!=='note'||anchor.trashedAt||!info)return {ok:false,state:'conflict',error:'This imported note is no longer available.'};
   const found=new Map();
   for(const t of members||allNotes()){
     if(t.type!=='note'||t.trashedAt||t.noteBatch?.id!==info.id)continue;
     const b=noteBatchInfo(t);
-    if(!b||b.total!==info.total||b.name!==info.name||b.filename!==info.filename||b.originalLength!==info.originalLength||found.has(b.index)||typeof t.text!=='string'||t.text.length>NOTE_PART_LIMIT)return {ok:false,state:'conflict',info,error:'Conflicting part information. Combined export is unavailable.'};
+    if(!b||b.total!==info.total||b.name!==info.name||b.filename!==info.filename||b.originalLength!==info.originalLength||found.has(b.index)||(Number.isSafeInteger(t.textLength)&&(t.textLength<0||t.textLength>NOTE_PART_LIMIT)))return {ok:false,state:'conflict',info,error:'Conflicting part information. Combined export is unavailable.'};
     found.set(b.index,t);
   }
   const missing=[];
   for(let i=1;i<=info.total;i++)if(!found.has(i))missing.push(i);
   if(missing.length)return {ok:false,state:'missing',info,available:found.size,missing,error:'Some parts are missing. Check that all parts still exist in Firebase before combining.'};
-  const rows=[...found.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]),result={ok:true,state:'complete',info,rows,available:rows.length,characters:rows.reduce((sum,t)=>sum+t.text.length,0)};
-  if(combine)result.text=rows.map(t=>t.text).join('');
+  const rows=[...found.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]),result={ok:true,state:'complete',info,rows,available:rows.length,characters:rows.every(t=>Number.isSafeInteger(t.textLength))?rows.reduce((sum,t)=>sum+t.textLength,0):null};
+  // Only metadata is returned. Body fetching requires explicit action.
   return result;
 }
 // Download from individual chunks rather than allocate a second giant string.
@@ -1549,7 +1578,7 @@ async function openBulkNoteImport(){
   noteSession=null;clearTimeout(autosaveTimer);activeId=null;
   const category=validNoteCategory(noteCategoryFilter)?noteCategoryFilter:'';
   bulkNoteSession={raw:null,display:'',filename:'',serial:0,reading:false,saving:false};
-  modal('Bulk import','<form id="bulkNoteForm" class="np-note-form np-bulk-form"><div class="formgrid"><div class="field"><label for="bulkNoteTitle">Note title</label><input id="bulkNoteTitle" maxlength="160" required placeholder="e.g. My website code"></div><div class="field"><label for="bulkNoteCategory">Category</label><select id="bulkNoteCategory"><option value="">Uncategorized</option>'+allNoteCategories().map(c=>'<option value="'+esc(c.id)+'">'+esc(noteCategoryPath(c.id))+'</option>').join('')+'</select></div></div><div class="field"><label for="bulkNoteFile">Upload a text or code file (optional)</label><input id="bulkNoteFile" type="file" accept=".html,.htm,.js,.mjs,.cjs,.css,.json,.txt,.md,.xml,.csv,.ts,.tsx,.jsx,.py,.java,.c,.cpp,.h,.sql,.yaml,.yml,text/*,application/json,application/javascript"><div id="bulkFileStatus" class="meta" role="status"></div></div><div class="field"><label for="bulkNoteText">Or paste the entire code here</label><textarea id="bulkNoteText" class="note-editor" rows="14" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" placeholder="Paste all your code at once. It will be split automatically."></textarea><div id="bulkNoteCount" class="meta" role="status"></div></div><p class="notice">Each part is a normal note in the selected category. Notes save directly to Firebase. Only import non-confidential text; keep a copy of the source file.</p><div id="bulkNoteError" class="error" role="alert"></div><div class="row np-editor-actions"><button class="primary" id="bulkNoteSave" type="submit" disabled>Split &amp; save all</button><button class="ghost" type="button" onclick="closeModal()">Cancel</button></div></form>');
+  modal('Bulk import','<form id="bulkNoteForm" class="np-note-form np-bulk-form"><div class="formgrid"><div class="field"><label for="bulkNoteTitle">Note title</label><input id="bulkNoteTitle" autocomplete="off" maxlength="160" required placeholder="e.g. My website code"></div><div class="field"><label for="bulkNoteCategory">Category</label><select id="bulkNoteCategory"><option value="">Uncategorized</option>'+allNoteCategories().map(c=>'<option value="'+esc(c.id)+'">'+esc(noteCategoryPath(c.id))+'</option>').join('')+'</select></div></div><div class="field"><label for="bulkNoteFile">Upload a text or code file (optional)</label><input id="bulkNoteFile" type="file" accept=".html,.htm,.js,.mjs,.cjs,.css,.json,.txt,.md,.xml,.csv,.ts,.tsx,.jsx,.py,.java,.c,.cpp,.h,.sql,.yaml,.yml,text/*,application/json,application/javascript"><div id="bulkFileStatus" class="meta" role="status"></div></div><div class="field"><label for="bulkNoteText">Or paste the entire code here</label><textarea id="bulkNoteText" class="note-editor" rows="14" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" placeholder="Paste all your code at once. It will be split automatically."></textarea><div id="bulkNoteCount" class="meta" role="status"></div></div><p class="notice">Each part is a normal note in the selected category. Notes save directly to Firebase. Only import non-confidential text; keep a copy of the source file.</p><div id="bulkNoteError" class="error" role="alert"></div><div class="row np-editor-actions"><button class="primary" id="bulkNoteSave" type="submit" disabled>Split &amp; save all</button><button class="ghost" type="button" onclick="closeModal()">Cancel</button></div></form>');
   $('modal').classList.add('up-full-note');$('bulkNoteCategory').value=category;
   const editor=$('bulkNoteText');
   $('bulkNoteTitle').addEventListener('input',updateBulkPreview);
@@ -1570,15 +1599,15 @@ async function openBulkNoteImport(){
     session.saving=false;fields.forEach(el=>el.disabled=false);
     if(!result.ok){$('bulkNoteError').textContent=result.error;updateBulkPreview();return}
     bulkNoteSession=null;await closeModal();noteCategoryFilter=selected;noteQuery='';noteShelf='active';view='notepad';render();
-    notify(result.total+' '+(result.total===1?'note':'notes')+' saved as a group on this device · syncing online');
+    notify(result.total+' '+(result.total===1?'note':'notes')+' saved online as a group');
   };
   updateBulkPreview();
 }
 function renderBatchActions(anchorId){
   const result=collectNoteBatch(anchorId,false),info=result.info;
-  const detail=result.ok?result.rows.length+' / '+info.total+' parts available · '+result.characters.toLocaleString()+' characters':result.available!==undefined?result.available+' / '+info.total+' parts available':'';
+  const detail=result.ok?result.rows.length+' / '+info.total+' parts available'+(result.characters===null?' · contents on demand':' · '+result.characters.toLocaleString()+' characters'):result.available!==undefined?result.available+' / '+info.total+' parts available':'';
   const missing=result.missing?.length?'<p class="muted">Missing parts: '+esc(result.missing.slice(0,30).join(', ')+(result.missing.length>30?', …':''))+'</p>':'';
-  const changed=result.ok&&result.characters!==info.originalLength?'<p class="notice">The current combined character count differs from the original import. Export includes your latest edits.</p>':'';
+  const changed=result.ok&&result.characters!==null&&result.characters!==info.originalLength?'<p class="notice">The current combined character count differs from the original import. Export includes your latest edits.</p>':'';
   return '<div class="np-batch-summary"><h3>'+esc(info?.name||'Imported notes')+'</h3><p class="meta">'+esc(detail)+'</p>'+(info?'<p class="meta">File: '+esc(info.filename)+'</p>':'')+(result.ok?'<p class="muted">Combines the current contents in original part-number order, without extra separators.</p>':'<p class="error">'+esc(result.error)+'</p>')+missing+changed+'<div class="row"><button class="primary" data-id="'+esc(anchorId)+'" onclick="copyNoteBatch(this.dataset.id)" '+(!result.ok?'disabled':'')+'>Copy all parts</button><button data-id="'+esc(anchorId)+'" onclick="downloadNoteBatch(this.dataset.id)" '+(!result.ok?'disabled':'')+'>Download combined file</button><button class="ghost" data-id="'+esc(anchorId)+'" onclick="refreshNoteBatch(this.dataset.id)">Refresh</button><button class="ghost" onclick="closeModal()">Close</button></div><div class="meta" id="noteBatchStatus" role="status"></div></div>';
 }
 async function openNoteBatch(anchorId){
@@ -1586,31 +1615,57 @@ async function openNoteBatch(anchorId){
   noteSession=null;clearTimeout(autosaveTimer);activeId=null;$('modal').classList.remove('up-full-note');modal('All parts',renderBatchActions(anchorId));
 }
 function refreshNoteBatch(anchorId){if($('noteBatchStatus'))$('modalBody').innerHTML=renderBatchActions(anchorId)}
+async function fetchBatchBodies(meta){
+ const rows=[];
+ for(let i=0;i<meta.rows.length;i+=8){
+  if(endingDeviceSession)throw Error('Session ended');
+  const group=meta.rows.slice(i,i+8);
+  rows.push(...await Promise.all(group.map(async t=>({id:t.id,text:await readNoteBody(t)}))));
+ }
+ if(endingDeviceSession)throw Error('Session ended');
+ return rows;
+}
 async function copyNoteBatch(anchorId){
-  const result=collectNoteBatch(anchorId);if(!result.ok){notify(result.error);refreshNoteBatch(anchorId);return}
-  try{if(!navigator.clipboard?.writeText)throw Error('Clipboard unavailable');await navigator.clipboard.writeText(result.text);notify('Copied '+result.rows.length+' parts · '+result.characters.toLocaleString()+' characters');const el=$('noteBatchStatus');if(el)el.textContent='Complete text copied.'}
-  catch{notify('Clipboard copy failed. Use Download combined file instead.');const el=$('noteBatchStatus');if(el)el.textContent='Clipboard unavailable. Download the combined file instead.'}
+ const result=collectNoteBatch(anchorId,false);if(!result.ok){notify(result.error);refreshNoteBatch(anchorId);return}
+ try{
+  const el=$('noteBatchStatus');if(el)el.textContent='Retrieving selected parts…';
+  const count=await copyRequestedText(async()=>{const rows=await fetchBatchBodies(result);return rows.map(t=>t.text).join('')});
+  notify('Copied '+result.rows.length+' parts · '+count.toLocaleString()+' characters');
+  const status=$('noteBatchStatus');if(status)status.textContent='Complete text copied.';
+ }catch(e){if(!endingDeviceSession){notify('Copy failed: '+String(e.message||e));const el=$('noteBatchStatus');if(el)el.textContent='Unable to copy. Refresh and retry, or download the file.';scheduleSync(0)}}
 }
-function downloadNoteBatch(anchorId){
-  const result=collectNoteBatch(anchorId,false);if(!result.ok){notify(result.error);refreshNoteBatch(anchorId);return}
-  if(!confirm('Download a file to this device? It will remain until you delete it.'))return;
-  const url=URL.createObjectURL(new Blob(noteBatchBlobParts(result.rows),{type:'application/octet-stream'})),a=document.createElement('a');a.href=url;a.download=cleanBulkFilename(result.info.filename);a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-  const el=$('noteBatchStatus');if(el)el.textContent='Download started · '+result.characters.toLocaleString()+' characters.';
+async function downloadNoteBatch(anchorId){
+ const result=collectNoteBatch(anchorId,false);if(!result.ok){notify(result.error);refreshNoteBatch(anchorId);return}
+ if(!confirm('Download a file to this device? It will remain until you delete it.'))return;
+ try{
+  const rows=await fetchBatchBodies(result);if(endingDeviceSession)return;
+  const url=URL.createObjectURL(new Blob(noteBatchBlobParts(rows),{type:'application/octet-stream'})),a=document.createElement('a');a.href=url;a.download=cleanBulkFilename(result.info.filename);a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  const el=$('noteBatchStatus');if(el)el.textContent='Download started.';notify('Download started');
+ }catch(e){if(!endingDeviceSession){notify('Download failed: '+String(e.message||e));scheduleSync(0)}}
 }
-
 function notePasteFits(current,start,end,pasted){
   return current.length-(end-start)+pasted.replace(/\r\n?/g,'\n').length<=100000;
 }
 async function editNote(id){
   if(noteSession&&!await flushNote(true))return;
   const existing=id?db.items[id]:null;if(id&&(existing?.type!=='note'||existing.trashedAt))return notify('Note is not available');
+  const serial=++noteOpenSequence;noteSession=null;clearTimeout(autosaveTimer);let body='';
+  if(existing){
+   noteLoading=true;activeId=null;modal('Open note','<p class="muted">Retrieving note from Firebase…</p>');
+   try{body=await readNoteBody(existing)}
+   catch(e){if(serial===noteOpenSequence&&!endingDeviceSession){noteLoading=false;old_closeModal();notify(String(e.message||e));scheduleSync(0)}return}
+   if(serial!==noteOpenSequence||endingDeviceSession)return;
+   noteLoading=false;
+  }
+  if(endingDeviceSession)return;
+
   activeId=null;const noteId=id||'note-'+uid(),category=existing?noteCategoryId(existing):validNoteCategory(noteCategoryFilter)?noteCategoryFilter:'';
   noteSession={id:noteId,base:existing?.updatedAt||'',original:existing?{...existing}:null,dirty:false,historyCaptured:false,editVersion:0,saving:null};
-  modal(existing?'Edit note':'New note','<form id="noteForm" class="np-note-form np-plain-note"><div class="formgrid"><div class="field"><label for="noteTitle">Title</label><input id="noteTitle" maxlength="200" value="'+esc(existing?.title||'')+'" placeholder="Untitled note"></div><div class="field"><label for="noteCategory">Category</label><select id="noteCategory"><option value="">Uncategorized</option>'+allNoteCategories().map(c=>'<option value="'+esc(c.id)+'" '+(c.id===category?'selected':'')+'>'+esc(noteCategoryPath(c.id))+'</option>').join('')+'</select></div></div><div class="field"><label for="noteText">Note</label><textarea id="noteText" class="note-editor" maxlength="100000" rows="20" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" placeholder="Write notes or paste code here…"></textarea><div class="split np-plain-status"><div id="noteAutoStatus" class="meta" role="status">Changes save automatically.</div><div id="noteCount" class="meta"></div></div></div><div class="row np-editor-actions"><button class="primary" type="submit">Save & close</button><button type="button" class="ghost" onclick="closeModal()">Close</button>'+(existing?(noteBatchInfo(existing)?'<button type="button" class="ghost" data-id="'+esc(noteId)+'" onclick="openNoteBatch(this.dataset.id)">All parts</button>':'')+'<button type="button" class="danger ghost" data-id="'+esc(noteId)+'" onclick="deleteNote(this.dataset.id)">Delete</button>':'')+'</div>'+(existing?'<details class="np-note-organization"><summary class="meta">Other note actions</summary><div class="row"><button type="button" class="ghost" onclick="toggleEditorNoteFlag(\'pinned\')">'+(existing.pinned?'Unpin':'Pin')+'</button><button type="button" class="ghost" onclick="toggleEditorNoteFlag(\'archived\')">'+(existing.archived?'Unarchive':'Archive')+'</button></div></details>':'')+'</form>');
+  modal(existing?'Edit note':'New note','<form id="noteForm" class="np-note-form np-plain-note"><div class="formgrid"><div class="field"><label for="noteTitle">Title</label><input id="noteTitle" autocomplete="off" maxlength="200" value="'+esc(existing?.title||'')+'" placeholder="Untitled note"></div><div class="field"><label for="noteCategory">Category</label><select id="noteCategory"><option value="">Uncategorized</option>'+allNoteCategories().map(c=>'<option value="'+esc(c.id)+'" '+(c.id===category?'selected':'')+'>'+esc(noteCategoryPath(c.id))+'</option>').join('')+'</select></div></div><div class="field"><label for="noteText">Note</label><textarea id="noteText" class="note-editor" maxlength="100000" rows="20" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" placeholder="Write notes or paste code here…"></textarea><div class="split np-plain-status"><div id="noteAutoStatus" class="meta" role="status">Changes save automatically.</div><div id="noteCount" class="meta"></div></div></div><div class="row np-editor-actions"><button class="primary" type="submit">Save & close</button><button type="button" class="ghost" onclick="closeModal()">Close</button>'+(existing?(noteBatchInfo(existing)?'<button type="button" class="ghost" data-id="'+esc(noteId)+'" onclick="openNoteBatch(this.dataset.id)">All parts</button>':'')+'<button type="button" class="danger ghost" data-id="'+esc(noteId)+'" onclick="deleteNote(this.dataset.id)">Delete</button>':'')+'</div>'+(existing?'<details class="np-note-organization"><summary class="meta">Other note actions</summary><div class="row"><button type="button" class="ghost" onclick="toggleEditorNoteFlag(\'pinned\')">'+(existing.pinned?'Unpin':'Pin')+'</button><button type="button" class="ghost" onclick="toggleEditorNoteFlag(\'archived\')">'+(existing.archived?'Unarchive':'Archive')+'</button></div></details>':'')+'</form>');
   $('modal').classList.add('up-full-note');
   $('noteCategory').value=category;
-  const editor=$('noteText');editor.value=existing?.text||'';
-  noteSession.rawText=existing?.text||'';noteSession.displayText=editor.value;
+  const editor=$('noteText');editor.value=body;
+  noteSession.rawText=body;noteSession.displayText=editor.value;body='';
   const update=()=>{$('noteCount').textContent=(editor.value===noteSession.displayText?noteSession.rawText:editor.value).length.toLocaleString()+' / 100,000 characters'};
   const dirty=()=>{if(!noteSession)return;noteSession.dirty=true;noteSession.editVersion++;update();$('noteAutoStatus').textContent='Unsaved changes…';clearTimeout(autosaveTimer);autosaveTimer=setTimeout(()=>flushNote(false),1800)};
   for(const k of ['noteTitle','noteText','noteCategory'])$(k).addEventListener('input',dirty);
@@ -1653,16 +1708,19 @@ async function saveNoteDraft(s,interactive){
   if(!await recordUpdate({...old,id:s.id,type:'note',title,text,categoryId,color:old?.color??color,addedAt:old?.addedAt||now()},true)){
     if(noteSession===s&&$('noteAutoStatus'))$('noteAutoStatus').textContent='Not saved. Your draft is still here. Try Save & close again.';return false
   }
+  if(endingDeviceSession||noteSession!==s||!db.items[s.id])return false;
   s.base=db.items[s.id].updatedAt;s.rawText=text;s.displayText=display;s.dirty=s.editVersion!==version;s.historyCaptured=true;
   if(noteSession===s&&$('noteAutoStatus'))$('noteAutoStatus').textContent=s.dirty?'Unsaved changes…':'Saved online';
   renderNoteList();return true;
 }
 async function closeModal(){
+  if(noteLoading){noteOpenSequence++;noteLoading=false;old_closeModal();return true}
   if(bulkNoteSession?.saving)return false;
   if(bulkNoteSession&&$('bulkNoteText')&&(bulkNoteSession.reading||bulkText().length)&&!confirm('Discard this unsaved bulk import?'))return;
   bulkNoteSession=null;
   if(noteSession&&$('noteText')&&!await flushNote(true))return false;
-  noteSession=null;clearTimeout(autosaveTimer);$('modal').classList.remove('up-full-note');old_closeModal();return true;
+  const editor=$('noteText');if(editor)editor.value='';if(noteSession){noteSession.rawText='';noteSession.displayText='';noteSession.original=null}
+  noteSession=null;noteOpenSequence++;clearTimeout(autosaveTimer);$('modal').classList.remove('up-full-note');old_closeModal();return true;
 }
 function cloudStatus(){return localSaving?'Saving to Firebase…':localSaveError?'Cloud save failed':navigator.onLine===false?'Offline · cannot save':syncError?'Cloud connection error':!hasServerSnapshot?'Connecting to Firebase…':syncVerified?'Saved online':'Connecting to Firebase…'}
 function updateWorkspaceSync(){const note=$('catalogueSyncNote');if(note)note.hidden=syncVerified;let el=$('workspaceSync');if(!el)return;el.textContent=cloudStatus();el.title=localSaveError||syncError||'Firebase cloud-only storage';el.dataset.state=syncVerified&&!localSaving&&!localSaveError?'ok':'pending'}
@@ -1714,13 +1772,13 @@ async function clearLegacyCopies(){
 }
 async function cleanHistoricalCloudData(){
  if(!hasServerSnapshot||localSaving)return notify('Connect to Firebase first.');
- const trash=Object.values(db.items).filter(t=>t.trashedAt),versions=Object.values(db.items).filter(t=>!t.trashedAt&&t.type==='note'&&Object.prototype.hasOwnProperty.call(t,'revisions'));
+ const trash=Object.values(db.items).filter(t=>t.trashedAt),versions=Object.values(db.items).filter(t=>!t.trashedAt&&t.type==='note');
  if(!trash.length&&!versions.length&&!Object.keys(db.deleted).length)return notify('No old trash or note versions found.');
- if(!confirm('Permanently erase '+trash.length+' old deleted item(s) and previous versions of '+versions.length+' note(s)? Current notes and active watch history will be kept.'))return;
+ if(!confirm('Permanently erase '+trash.length+' old deleted item(s) and any previous versions of '+versions.length+' note(s)? Current notes and active watch history will be kept.'))return;
  const ids=[...trash.map(t=>t.id),...versions.map(t=>t.id)];
  for(let i=0;i<ids.length;i+=20){
   const batch=ids.slice(i,i+20),result=await mutateLibrary(draft=>{
-   for(const id of batch){const t=draft.items[id];if(t?.trashedAt){delete draft.items[id];delete draft.deleted[id]}else if(t?.type==='note'&&Object.prototype.hasOwnProperty.call(t,'revisions')){const copy={...t,updatedAt:localRecordStamp(t)};delete copy.revisions;draft.items[id]=copy}}
+   for(const id of batch){const t=draft.items[id];if(t?.trashedAt){delete draft.items[id];delete draft.deleted[id]}else if(t?.type==='note'){const copy={...t,updatedAt:localRecordStamp(t)};delete copy.revisions;draft.items[id]=copy}}
   });if(!result.ok)return notify('Cleanup stopped: '+result.error);
  }
  const markers=Object.keys(db.deleted);
@@ -1734,6 +1792,7 @@ function renderSettings(){
  const account=cloud?.auth?.currentUser;
  $('main').innerHTML=renderPageHeader('Preferences','Settings','')+'<div id="settingsSync">'+syncPanel()+'</div>'+
  '<section class="panel"><h2>Cloud-only storage</h2><p class="muted">Notes, library and watch history save directly to Firebase. No persistent local library or backups. Closing or reloading discards working memory. Internet is required to save or load.</p><p id="legacyCleanupStatus" class="meta" role="status">'+esc(legacyStatus)+'</p><div class="row" style="margin-top:12px"><button onclick="clearLegacyCopies()">Clear old browser copies</button><button class="danger" onclick="cleanHistoricalCloudData()">Remove old trash and versions</button></div></section>'+
+ '<section class="panel"><h3>Automatic memory clearing</h3><p class="muted">Clear the displayed library and any open notes after inactivity. No popup; unsaved text is discarded. Resume loads a fresh session. Note text is retrieved only when opened or copied.</p><label for="idleChoice">Clear after</label><select id="idleChoice" onchange="setIdleMinutes(this.value)">'+idleOptions.map(n=>'<option value="'+n+'" '+(n===idleMinutes?'selected':'')+'>'+(n?n+' minute'+(n===1?'':'s'):'Never automatically')+'</option>').join('')+'</select><div class="row" style="margin-top:12px"><button onclick="clearSession()">Clear session now</button></div><p class="notice">Only the timeout setting is kept in the URL. Clipboard and downloaded files are separate.</p></section>'+
  '<section class="panel"><h3>Account and privacy</h3><p class="muted">Google sign-in alone does not protect the public database. Publish owner-only rules in Firebase to make it private and permit actual document deletion.</p>'+(account?'<p>Signed in for this page only: '+esc(account.email||'Google account')+'</p><p class="meta">Firebase UID: '+esc(account.uid)+'</p><button onclick="secureSignOut()">Sign out</button>':'<button onclick="secureSignIn()">Sign in with Google</button>')+'</section>'+
  '<section class="panel"><h3>Movie catalogue</h3><p class="muted">The shared TMDB credential is saved in Firebase.</p><div class="field"><label for="tmdbKey">TMDB credential</label><input id="tmdbKey" type="password" placeholder="Paste TMDB key or read access token" autocomplete="off"></div><button class="primary" onclick="saveSharedMovieCredential()">Save key for all devices</button><p class="notice" id="tmdbSharedStatus"></p></section>'+
  '<section class="panel"><h3>Library sections</h3><div class="up-checks">'+[['summary','Library overview'],['continue','Continue watching'],['pinned','Pinned titles section']].map(([k,l])=>'<label><input type="checkbox" '+(prefs[k]?'checked':'')+' onchange="setWorkspacePref(\''+k+'\',this.checked)">'+l+'</label>').join('')+'</div></section>'+
@@ -1742,10 +1801,10 @@ function renderSettings(){
  $('main').prepend(designSettings());updateMovieCredentialStatus();
 }
 function stopDeviceSession(){
- endingDeviceSession=true;storageReady=false;hasServerSnapshot=false;
+ endingDeviceSession=true;storageReady=false;hasServerSnapshot=false;sessionAbort.abort();clearTimeout(idleTimer);noteOpenSequence++;noteLoading=false;
  clearTimeout(syncTimer);clearTimeout(catalogueTimer);clearTimeout(autosaveTimer);
  if(unsub){unsub();unsub=null}
- if(cloud){try{cloud.fs.terminate(cloud.f).catch(()=>{})}catch{}}
+ if(cloud?.auth){try{cloud.authmod.signOut(cloud.auth).catch(()=>{})}catch{}}cloud=null;
  noteSession=null;bulkNoteSession=null;db={items:{},deleted:{}};cloudRows.clear();ephemeralPreferences.clear();
 }
 function repaintRemote(){
@@ -1759,10 +1818,13 @@ function initUpgrade(){
   applyWorkspacePrefs();installNoteStyles();
   const style=document.createElement('style');style.textContent=UPGRADE_CSS+APPEARANCE_CSS+".extra-import-panel{margin:10px 0;padding:12px 15px;border-color:var(--line)}.extra-import-panel p{margin:4px 0 0;font-size:12px}.extra-import-panel .split{gap:10px;flex-wrap:wrap}"+".watching-shortcut.summary-selected{outline:1px solid var(--accent);outline-offset:-1px}"+".catalogue-result-actions{display:flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:wrap;flex:0 0 auto;max-width:48%}.catalogue-result-actions button{white-space:normal}.bulk-watched-button{border-color:var(--accent2);color:var(--accent);font-weight:650}.bulk-watched-button:hover{background:var(--accent-soft)}.bulk-progress-panel .bulk-watched-button{background:var(--accent);color:var(--accent-ink);border-color:transparent}@media(max-width:720px){.catalogue-result-actions{flex-direction:column;align-items:stretch;max-width:40%}.catalogue-result-actions button{max-width:140px}.catalogue-result .grow{min-width:0}}"+".media-switch{grid-template-columns:repeat(4,minmax(0,1fr))!important}@media(max-width:720px){.media-switch{grid-template-columns:repeat(2,minmax(0,1fr))!important}}"+"\n.library-catalogue-form{display:flex;align-items:center;gap:8px;flex:1 1 560px;min-width:0}\n.library-catalogue-form input{flex:1;min-width:100px}\n.library-catalogue-form select{width:auto;max-width:34%}\n.library-catalogue-results{margin-top:16px}\n.catalogue-online-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}\n.catalogue-online-groups>.panel{margin:10px 0}\n.catalogue-online-groups>.panel:only-child{grid-column:1/-1}\n.catalogue-status{display:inline-block;font-size:12px;font-weight:650;margin-top:4px;padding:3px 8px;border-radius:6px;color:var(--muted);background:var(--panel2)}\n.catalogue-status.status-done,.catalogue-status.status-progress{color:var(--accent);background:var(--accent-soft)}\n.catalogue-status.status-saved{color:var(--text);border:1px solid var(--line)}\n.catalogue-result button{font-size:12px;padding:7px 10px}\n.catalogue-match-panel h3{margin-bottom:8px}\n.catalogue-end{margin:12px 0}\n@media(max-width:900px){.catalogue-online-groups{grid-template-columns:1fr}}\n@media(max-width:520px){.library-catalogue-form{flex-wrap:wrap;gap:6px}.library-catalogue-form input{flex:1 1 100%}.library-catalogue-form select{max-width:none;flex:1}.catalogue-result button{font-size:11px;white-space:normal;max-width:105px}.catalogue-result .poster{width:42px}}\n"+".suggested-watchlist-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin:15px 0}.suggested-watchlist-grid{display:grid;gap:6px;margin-top:8px}.suggested-pick{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:8px;padding:9px;background:var(--bg);cursor:pointer}.suggested-pick input{width:18px;height:18px;flex:none;margin-top:3px;accent-color:var(--accent)}.suggested-pick small{display:block;line-height:1.4}.suggested-pick:has(input:disabled){opacity:.65}@media(max-width:720px){.suggested-watchlist-columns{grid-template-columns:1fr}}"+"\n.media-board{display:grid;gap:16px;align-items:start;margin-top:16px;min-width:0}\n.media-board.two-media{grid-template-columns:repeat(2,minmax(0,1fr))}\n.media-board.one-media{grid-template-columns:minmax(0,1fr)}\n.media-board .media-section{min-width:0;margin:0;padding:13px;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel)}\n.media-board .media-section+.media-section{border-top:1px solid var(--line);padding:13px}\n.media-board .media-section-heading{align-items:center;padding-bottom:10px;border-bottom:1px solid var(--line)}\n.media-board .media-section-heading h2{font-size:21px;margin-bottom:3px}\n.media-board .media-add{font-size:12px;padding:7px 10px;white-space:nowrap}\n.media-board .media-featured h3{font-size:13px;color:var(--accent);margin-top:12px}\n.media-board .media-featured .up-title-grid{margin-top:8px}\n.media-board.two-media .up-title-grid.compact{grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr))}\n.media-board.two-media .up-title-grid.detail{grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr))}\n.media-board .media-empty{margin-bottom:0}\n@media(max-width:900px){.media-board.two-media{grid-template-columns:minmax(0,1fr)}}\n@media(max-width:720px){.media-board .media-section,.media-board .media-section+.media-section{padding:10px}.media-board .media-section-heading h2{font-size:18px}}\n"+"\n.media-switch{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0 8px}\n.media-tab{display:flex;align-items:center;justify-content:space-between;gap:6px;text-align:left;background:var(--panel);min-height:44px;padding:9px 13px}\n.media-tab strong{font-size:16px;font-variant-numeric:tabular-nums}\n.media-tab.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}\n.media-section{margin-top:20px}.media-section+.media-section{border-top:1px solid var(--line);padding-top:16px}\n.media-section-heading{display:flex;align-items:baseline;justify-content:space-between;gap:10px}.media-section-heading h2{font-size:20px;letter-spacing:-.3px}\n.media-empty{padding:16px;margin-top:9px}.media-empty button{margin-top:8px}\n@media(max-width:720px){.media-switch{gap:5px}.media-tab{font-size:12px;padding:8px;min-height:42px}.media-tab strong{font-size:14px}.media-section-heading h2{font-size:18px}}\n";document.head.appendChild(style);
   const sync=document.createElement('span');sync.id='workspaceSync';sync.className='up-sync';sync.setAttribute('role','status');$('headerAction').before(sync);
+  const clear=document.createElement('button');clear.type='button';clear.className='ghost';clear.textContent='Clear session';clear.style.cssText='font-size:11px;white-space:nowrap;padding:6px 9px';clear.onclick=clearSession;$('headerAction').before(clear);
   document.addEventListener('keydown',workspaceShortcut);
-  $('modal').addEventListener('cancel',e=>{if(noteSession||bulkNoteSession){e.preventDefault();closeModal()}});
+  for(const event of ['pointerdown','keydown','wheel','touchstart','input'])document.addEventListener(event,markInteraction,{capture:true,passive:true});
+  scheduleIdle();
+  $('modal').addEventListener('cancel',e=>{if(noteSession||bulkNoteSession||noteLoading){e.preventDefault();closeModal()}});
   window.addEventListener('pagehide',()=>{
-    stopDeviceSession();$('main').textContent='';$('modalBody').replaceChildren();$('modalTitle').textContent='';$('modal').close();$('menuStrip').style.display='none';$('navigationDrawer').close();$('toast').textContent='';
+    if(endingDeviceSession)return;stopDeviceSession();$('main').textContent='';$('modalBody').replaceChildren();$('modalTitle').textContent='';$('modal').close();$('menuStrip').style.display='none';$('navigationDrawer').close();$('toast').textContent='';
   });
   window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&noteSession?.dirty&&!endingDeviceSession)flushNote(false)});
@@ -1789,11 +1851,12 @@ function workspaceShortcut(e){
 async function boot(){
  try{
   const u=new URL(location.href);if(u.searchParams.has('device')){u.searchParams.delete('device');history.replaceState(null,'',u.href)}
+  if(u.searchParams.get('cleared')==='1'){endingDeviceSession=true;showClearedSession();return}
   storageReady=true;initUpgrade();
   const launch=u.searchParams.get('watchlist');if(launch==='suggested')view='recommend';else if(['recent','recent100','watchlist'].includes(launch))filter='Watchlist';
   render();
  }catch(e){console.error('Watch History startup:',e);window.showStartupError(e);return}
  retireOldCaches().catch(()=>{});initCloud();
- setInterval(()=>{if(endingDeviceSession)return;queueCatalogue(0);if(!syncVerified)scheduleSync(0)},60000);
+ setInterval(()=>{if(endingDeviceSession)return;queueCatalogue(0);if(checkIdle())return;if(document.visibilityState==='visible')scheduleSync(0)},60000);
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
