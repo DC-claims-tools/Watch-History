@@ -53,7 +53,7 @@ function readLegacyStorage(key){
 }
 async function initializeLocalStorage(){
   if(!window.WatchHistoryStorage)throw Error('IndexedDB storage script did not load. Refresh the website.');
-  const legacy=readLegacyStorage(KEY),backup=readLegacyStorage(BACKUP_KEY);
+  const legacy=readLegacyStorage(KEY);let backup={raw:null,value:null};try{backup=readLegacyStorage(BACKUP_KEY)}catch(e){console.warn('Preserving unreadable legacy backup',e.message)}
   if(legacy.value&&(!legacy.value.items||typeof legacy.value.items!=='object'||Array.isArray(legacy.value.items)||legacy.value.deleted&&typeof legacy.value.deleted!=='object'))throw Error('Existing library has an unexpected format. It has not been changed.');
   const old=legacy.value?{items:legacy.value.items,deleted:legacy.value.deleted||{}}:null;
   const oldBackup=backup.value&&backup.value.data&&typeof backup.value.at==='string'?backup.value:null;
@@ -88,8 +88,8 @@ async function mutateLibrary(action){
       let value;db=draft;
       try{value=action(draft);if(value&&typeof value.then==='function')throw Error('Local mutation must be synchronous')}finally{db=before}
       const changes=window.WatchHistoryStorage.delta(before,draft);
-      if(changes.length){localRevision=await localDB.commit(changes,localRevision);db=draft;refreshMovieCredential(previousCredential)}
-      localSaveError='';return {ok:true,changed:!!changes.length,value};
+      if(changes.length){localRevision=await localDB.commit(changes,localRevision);db=draft;localSaveError='';try{refreshMovieCredential(previousCredential)}catch(e){console.warn('Catalogue refresh after saved transaction:',e)}}
+      return {ok:true,changed:!!changes.length,value};
     }catch(e){
       db=before;
       if(e?.name==='StorageConflictError'){
@@ -1564,7 +1564,7 @@ async function editNote(id){
 async function flushNote(interactive=false){
   clearTimeout(autosaveTimer);const session=noteSession;
   if(!session)return true;
-  if(session.saving){const ok=await session.saving;if(!ok)return false;if(noteSession!==session)return true;return session.dirty?flushNote(interactive):true}
+  if(session.saving){const pending=session.saving,ok=await pending;if(session.saving===pending)session.saving=null;if(!ok)return false;if(noteSession!==session)return true;return session.dirty?flushNote(interactive):true}
   if(!session.dirty)return true;
   if(!$('noteText'))return false;
   const job=saveNoteDraft(session,interactive);session.saving=job;
@@ -1606,7 +1606,7 @@ async function closeModal(){
   noteSession=null;clearTimeout(autosaveTimer);$('modal').classList.remove('up-full-note');old_closeModal();return true;
 }
 function cloudStatus(){return localSaving?'Saving locally…':localSaveError?'Local save failed':navigator.onLine===false?'Offline · saved locally':syncError?'Sync error · retrying':syncVerified?'Synced online':'Syncing…'}
-function updateWorkspaceSync(){const note=$('catalogueSyncNote');if(note)note.hidden=syncVerified;let el=$('workspaceSync');if(!el)return;el.textContent=cloudStatus();el.title=localSaveError||syncError||'IndexedDB local storage and Firebase synchronization';el.dataset.state=syncVerified?'ok':'pending'}
+function updateWorkspaceSync(){const note=$('catalogueSyncNote');if(note)note.hidden=syncVerified;let el=$('workspaceSync');if(!el)return;el.textContent=cloudStatus();el.title=localSaveError||syncError||'IndexedDB local storage and Firebase synchronization';el.dataset.state=syncVerified&&!localSaving&&!localSaveError?'ok':'pending'}
 let backupBusy=false;
 async function automaticBackup(force=false){
   if(!storageReady||backupBusy||!prefs.backup&&!force)return;
@@ -1628,7 +1628,7 @@ async function updateStorageEstimate(){
   const el=$('storageEstimate');if(!el)return;try{
     const estimate=await navigator.storage?.estimate?.(),persistent=await navigator.storage?.persisted?.();
     if($('storageEstimate')!==el)return;
-    el.textContent=estimate?'Browser origin storage: '+storageSize(estimate.usage)+' used of approximately '+storageSize(estimate.quota)+' available quota. '+(persistent?'Persistent storage granted.':'Persistent storage not granted.'):'Browser storage estimate unavailable.';
+    el.textContent=estimate?'Browser origin storage: '+storageSize(estimate.usage)+' used of an estimated '+storageSize(estimate.quota)+' total quota. '+(persistent?'Persistent storage granted.':'Persistent storage not granted.'):'Browser storage estimate unavailable.';
   }catch{el.textContent='Browser storage estimate unavailable.'}
 }
 async function requestPersistentStorage(){try{const ok=await navigator.storage?.persist?.();notify(ok?'Persistent browser storage granted':'Browser did not grant persistent storage. Keep exported backups.');updateStorageEstimate()}catch{notify('Persistent storage is unavailable in this browser')}}
