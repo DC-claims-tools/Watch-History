@@ -194,7 +194,7 @@ function outsideNavigation(e){const d=$('navigationDrawer'),r=d.getBoundingClien
 $('navigationDrawer').addEventListener('pointerdown',e=>{navBackdropStart=outsideNavigation(e)});
 $('navigationDrawer').addEventListener('pointercancel',()=>{navBackdropStart=false});
 $('navigationDrawer').addEventListener('click',e=>{if(navBackdropStart&&outsideNavigation(e))closeNavigation();navBackdropStart=false});
-function go(v){if(endingDeviceSession)return;clearActionStatus();closeNavigation();cancelSearch();filtersExpanded=false;view=v;query='';render();showMenuStrip();window.scrollTo(0,0);lastNavScroll=0;navScrollDistance=0;navScrollDirection=0;if(v==='notepad')scheduleSync(0)}
+function go(v){if(endingDeviceSession)return;clearActionStatus();closeNavigation();cancelSearch();filtersExpanded=false;savedTitleSearch.tv=savedTitleSearch.movie='';view=v;query='';render();showMenuStrip();window.scrollTo(0,0);lastNavScroll=0;navScrollDistance=0;navScrollDirection=0;if(v==='notepad')scheduleSync(0)}
 function old_render(){$('nav').innerHTML=navs.map(([v,label])=>`<button class="${view===v?'active':''}" ${view===v?'aria-current="page"':''} onclick="go('${v}')"><span>${label}</span><span class="nav-chevron" aria-hidden="true">›</span></button>`).join('');$('currentSection').textContent=navs.find(([v])=>v===view)?.[1]||'Library';$('cloudState').textContent=cloudStatus();if(view==='library')renderLibrary();else if(view==='discover')renderDiscover();else if(view==='history')renderHistory();else if(view==='statistics')renderStatistics();else if(view==='notepad')renderNotepad();else renderSettings()}
 function syncPanel(){
  if(localSaveError)return '<div class="panel" role="alert"><strong>Cloud save failed</strong><p class="error">'+esc(localSaveError)+'</p></div>';
@@ -1016,6 +1016,78 @@ function libraryMediaButtons(){
   const titles=all();
   return '<div class="media-switch" role="group" aria-label="Quick library filters">'+[['all','All titles',titles.length],['tv','TV Shows',titles.filter(t=>t.type==='tv').length],['movie','Movies',titles.filter(t=>t.type==='movie').length],['Watchlist','Watchlist',titles.filter(t=>info(t).status==='Watchlist').length]].map(([k,label,n])=>'<button type="button" class="media-tab '+(filter===k?'active':'')+'" aria-pressed="'+(filter===k)+'" data-type="'+k+'" onclick="libraryMediaView(this.dataset.type)"><span>'+label+'</span><strong>'+n+'</strong></button>').join('')+'</div>';
 }
+// Local to the Library view. These terms never enter the online catalogue query.
+const savedTitleSearch={tv:'',movie:''};
+function savedTitleKey(value){
+  return String(value??'').normalize('NFKD').toLowerCase().replace(/\p{M}/gu,'').replace(/[^\p{L}\p{N}]/gu,'');
+}
+function updateWatchedBoard(root){
+  const bottom=root.querySelector('.watched-library-section');
+  if(!bottom)return;
+  const board=bottom.querySelector('.media-board');
+  const sections=board.querySelectorAll('.media-section:not([hidden])');
+  bottom.hidden=!sections.length;
+  board.classList.toggle('one-media',sections.length===1);
+  board.classList.toggle('two-media',sections.length===2);
+  const count=board.querySelectorAll('.up-title-card:not([hidden])').length;
+  bottom.querySelector('.watched-library-heading .meta').textContent=count+' '+(count===1?'title':'titles')+' · completed or caught up';
+}
+function bindSavedTitleSearch(root,kind){
+  // A watched-only view has just one section. Give it the same search control.
+  const [section,watched]=root.querySelectorAll('.media-'+kind);
+  if(!section)return;
+  const heading=section.querySelector('.media-section-heading'),count=heading.querySelector('.meta');
+  const label=kind==='tv'?'TV shows':'movies',initialCount=count.textContent;
+  const empty=section.querySelector('.media-empty'),featured=section.querySelector('.media-featured');
+  heading.insertAdjacentHTML('afterend',`
+    <div class="saved-title-search">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6" stroke-linecap="round"/></svg>
+      <input id="saved-${kind}-search" type="search" aria-label="Search saved ${label}" placeholder="Search saved ${label}…" autocomplete="off" spellcheck="false">
+      <button type="button" aria-label="Clear saved ${label} search" hidden>×</button>
+    </div>
+    <p class="saved-no-results" hidden>No saved ${label} match this search.</p>`);
+  const input=$('saved-'+kind+'-search'),clear=input.nextElementSibling;
+  const noResults=section.querySelector('.saved-no-results');
+  count.setAttribute('role','status');
+  input.value=savedTitleSearch[kind];
+  const watchedGrid=watched?.querySelector('.up-title-grid');
+  const matches=document.createElement('div');
+  matches.className='media-featured saved-watched';
+  matches.innerHTML='<h3>Already watched</h3>';
+  matches.hidden=true;
+  if(watchedGrid)section.append(matches);
+  // Index only the cards allowed by the selected filters. Reuse their nodes and actions.
+  const cards=[...section.querySelectorAll('.up-title-card'),...(watched?.querySelectorAll('.up-title-card')||[])].map(card=>{
+    const t=db.items[card.querySelector('.up-title-open').dataset.id];
+    const names=[t.title,...(Array.isArray(t.aliases)?t.aliases:[])];
+    return {card,keys:names.map(name=>savedTitleKey(name)+(t.year||''))};
+  });
+  function filterSaved(){
+    savedTitleSearch[kind]=input.value;
+    const term=savedTitleKey(input.value),searching=!!input.value.trim();
+    clear.hidden=!input.value;
+    let found=0;
+    for(const {card,keys} of cards){
+      card.hidden=searching&&(!term||!keys.some(key=>key.includes(term)));
+      if(!card.hidden)found++;
+    }
+    if(watchedGrid){
+      // Keep watched matches close to this input, even when the other list is very long.
+      const target=searching?matches:watched;
+      if(watchedGrid.parentElement!==target)target.append(watchedGrid);
+      watched.hidden=searching;
+      matches.hidden=!searching||!watchedGrid.querySelector('.up-title-card:not([hidden])');
+    }
+    if(featured)featured.hidden=!featured.querySelector('.up-title-card:not([hidden])');
+    if(empty)empty.hidden=searching;
+    noResults.hidden=!searching||found>0;
+    count.textContent=searching?found+' of '+cards.length+' saved':initialCount;
+    updateWatchedBoard(root);
+  }
+  input.oninput=filterSaved;
+  clear.onclick=()=>{input.value='';filterSaved();input.focus({preventScroll:true})};
+  if(input.value)filterSaved();
+}
 function librarySection(label,rows,kind,layout,empty=true,watchedSection=false){
   const isFiltered=!!query||!!collectionFilter||!['all','tv','movie'].includes(filter);
   const featured=!isFiltered&&!watchedSection?rows.filter(t=>(prefs.pinned&&t.pinned)||(kind==='tv'&&prefs.continue&&info(t).status==='Watching')):[];
@@ -1028,6 +1100,8 @@ function librarySection(label,rows,kind,layout,empty=true,watchedSection=false){
 }
 function renderLibrary(){
   if(!hasServerSnapshot){renderWatchLoading();return}
+  const focused=document.activeElement;
+  const restore=focused?.closest('.saved-title-search')?{id:focused.id,start:focused.selectionStart,end:focused.selectionEnd}:null;
   old_renderLibrary();
   const main=$('main'),toolbar=main.querySelector('.toolbar'),summary=main.querySelector('.watching-summary');
   if(toolbar){const media=document.createElement('div');media.innerHTML=libraryMediaButtons();if(summary){summary.before(media);media.before(toolbar)}else toolbar.before(media)}
@@ -1035,7 +1109,11 @@ function renderLibrary(){
   if(toolbar){const extra=document.createElement('div');extra.className='up-library-controls';extra.innerHTML='<label class="sr-only" for="layoutMode">Library layout</label><select id="layoutMode" onchange="setWorkspacePref(\'layout\',this.value)"><option value="compact">Compact cards</option><option value="poster">Poster grid</option><option value="list">List</option><option value="detail">Detailed cards</option></select><select aria-label="Collection filter" onchange="collectionFilter=this.value;renderCards()"><option value="">All collections</option>'+collections().map(c=>'<option value="'+esc(c.id)+'" '+(collectionFilter===c.id?'selected':'')+'>'+esc(c.title)+'</option>').join('')+'</select><button onclick="go(\'collections\')">Collections</button>';toolbar.after(extra);$('layoutMode').value=prefs.layout}
   if($('libraryCatalogueType'))$('libraryCatalogueType').value=librarySearchKind;
   // Bulk imports remain available in Recommendations, not on the main Library.
-  if(query.trim())queueSearch(query,librarySearchKind,true);else{cancelSearch();setLibrarySearchMode(false);renderCards()}
+  if(query.trim())queueSearch(query,librarySearchKind,true);else{cancelSearch();setLibrarySearchMode(false)}
+  if(restore?.id&&!query.trim()){
+    const input=$(restore.id);
+    if(input){input.focus({preventScroll:true});input.setSelectionRange(restore.start,restore.end)}
+  }
 }
 // Keep watched titles in a separate bottom section, regardless of pin or sort.
 function splitLibraryRows(rows){
@@ -1060,6 +1138,8 @@ function renderCards(){
   const activeBoard=active.length||!watched.length?libraryBoard(active,layout,showTV,showMovies):'';
   const bottom=watched.length?'<section class="watched-library-section" aria-labelledby="watchedLibraryHeading"><div class="watched-library-heading"><h2 id="watchedLibraryHeading">Already watched</h2><span class="meta">'+watched.length+' '+(watched.length===1?'title':'titles')+' · completed or caught up</span></div>'+libraryBoard(watched,layout,showTV,showMovies,true)+'</section>':'';
   root.innerHTML=activeBoard+bottom;
+  bindSavedTitleSearch(root,'tv');
+  bindSavedTitleSearch(root,'movie');
 }
 function releaseEvents(){
   const out=[];
@@ -1984,6 +2064,7 @@ function renderSettings(){
  $('main').prepend(designSettings());updateMovieCredentialStatus();
 }
 function stopDeviceSession(){
+ savedTitleSearch.tv=savedTitleSearch.movie='';
  endingDeviceSession=true;storageReady=false;hasServerSnapshot=false;sessionAbort.abort();noteReadAbort?.abort();noteReadAbort=null;clearTimeout(idleTimer);noteOpenSequence++;noteLoading=false;
  clearTimeout(syncTimer);clearTimeout(catalogueTimer);clearTimeout(autosaveTimer);
  if(unsub){unsub();unsub=null}
