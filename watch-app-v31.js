@@ -528,6 +528,9 @@ function installNoteStyles(){
   .np-file-list{display:grid;gap:8px;margin-top:12px;min-width:0}
   .np-file-group,.np-single-file{background:var(--panel);border:1px solid var(--line);border-radius:10px;min-width:0;overflow:hidden}
   .np-group-toggle{display:flex;width:100%;align-items:center;gap:10px;text-align:left;min-height:62px;padding:11px 13px;background:transparent;border:0;border-radius:0;color:var(--text)}
+  .np-group-head{display:flex;align-items:center}
+  .np-group-head .np-group-toggle{flex:1;min-width:0}
+  .np-group-head .np-copy-all{flex:none;white-space:nowrap;margin-right:10px;padding:9px 12px;font-size:13px}
   .np-group-toggle:hover,.np-file-open:hover{background:var(--panel2)}
   .np-group-toggle:focus-visible,.np-file-open:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
   .np-chevron{width:14px;height:14px;flex:none;color:var(--muted);transition:transform .12s}
@@ -1626,16 +1629,21 @@ function renderNoteGroup(entry){
   const {id,anchor,info,members,visible}=entry,expanded=noteGroupIsOpen(id),batch=collectNoteBatch(anchor.id,false,members);
   const totalChars=members.every(t=>Number.isSafeInteger(t.textLength))?members.reduce((sum,t)=>sum+t.textLength,0):info.originalLength,available=batch.available??members.length;
   const detail=available.toLocaleString()+' / '+info.total.toLocaleString()+' parts · '+totalChars.toLocaleString()+' characters'+(visible.length!==members.length?' · '+visible.length.toLocaleString()+' shown':'')+(batch.state==='conflict'?' · Conflicting parts':!batch.ok?' · Incomplete':'');
-  let html='<section class="np-file-group"><button id="np-toggle-'+esc(id)+'" type="button" class="np-group-toggle" data-batch="'+esc(id)+'" aria-expanded="'+expanded+'" onclick="toggleNoteGroup(this.dataset.batch)">'+NP_CHEVRON+NP_FOLDER_ICON+'<span class="np-file-text"><span class="np-file-name">'+esc(info.name)+'</span><span class="np-file-meta">'+esc(detail)+'</span></span></button>';
+  const anchorId=esc(anchor.id),disabled=batch.ok?'':' disabled';
+  let html='<section class="np-file-group"><div class="np-group-head"><button id="np-toggle-'+esc(id)+'" type="button" class="np-group-toggle" data-batch="'+esc(id)+'" aria-expanded="'+expanded+'" onclick="toggleNoteGroup(this.dataset.batch)">'+NP_CHEVRON+NP_FOLDER_ICON+'<span class="np-file-text"><span class="np-file-name">'+esc(info.name)+'</span><span class="np-file-meta">'+esc(detail)+'</span></span></button>';
+  if(info.total>1)html+='<button type="button" class="primary np-copy-all" aria-live="polite" data-id="'+anchorId+'" onclick="copyNoteBatch(this.dataset.id,this)"'+disabled+'>Copy all</button>';
+  html+='</div>';
   if(expanded){
-    const sorted=visible.slice().sort((a,b)=>noteBatchInfo(a).index-noteBatchInfo(b).index||a.id.localeCompare(b.id)),limit=noteGroupLimits.get(id)||NOTE_GROUP_PAGE,anchorId=esc(anchor.id),disabled=batch.ok?'':' disabled';
+    const sorted=visible.slice().sort((a,b)=>noteBatchInfo(a).index-noteBatchInfo(b).index||a.id.localeCompare(b.id)),limit=noteGroupLimits.get(id)||NOTE_GROUP_PAGE;
     html+='<div class="np-group-body">'+sorted.slice(0,limit).map(t=>renderNoteFileRow(t,true)).join('');
     if(sorted.length>limit)html+='<button id="np-more-'+esc(id)+'" class="ghost np-group-more" data-batch="'+esc(id)+'" onclick="showMoreNoteGroup(this.dataset.batch)">Show '+Math.min(NOTE_GROUP_PAGE,sorted.length-limit)+' more parts ('+Math.min(limit,sorted.length)+' / '+sorted.length+' shown)</button>';
     html+='<div class="np-group-footer">';
     if(!batch.ok)html+='<div class="np-group-warning">'+esc(batch.error)+'</div>';
     if(visible.length!==members.length)html+='<div class="np-group-warning">Group actions include all remaining parts, even those hidden by filters or moved to another category.</div>';
     if(batch.ok&&totalChars>1000000)html+='<div class="np-group-warning">For large batches, Download file is recommended instead of copying everything to the clipboard.</div>';
-    html+='<div class="np-group-actions"><button type="button" class="ghost" data-id="'+anchorId+'" onclick="copyNoteBatch(this.dataset.id)"'+disabled+'>Copy all parts</button><button type="button" class="ghost" data-id="'+anchorId+'" onclick="downloadNoteBatch(this.dataset.id)"'+disabled+'>Download file</button><button type="button" class="danger ghost" data-id="'+anchorId+'" onclick="trashNoteGroup(this.dataset.id)"'+(batch.state==='conflict'?' disabled':'')+'>Delete group</button></div></div></div>';
+    html+='<div class="np-group-actions">';
+    if(info.total===1)html+='<button type="button" class="ghost" data-id="'+anchorId+'" onclick="copyNoteBatch(this.dataset.id)"'+disabled+'>Copy</button>';
+    html+='<button type="button" class="ghost" data-id="'+anchorId+'" onclick="downloadNoteBatch(this.dataset.id)"'+disabled+'>Download file</button><button type="button" class="danger ghost" data-id="'+anchorId+'" onclick="trashNoteGroup(this.dataset.id)"'+(batch.state==='conflict'?' disabled':'')+'>Delete group</button></div></div></div>';
   }
   return html+'</section>';
 }
@@ -1865,14 +1873,16 @@ async function fetchBatchBodies(meta){
  if(endingDeviceSession)throw Error('Session ended');
  return rows;
 }
-async function copyNoteBatch(anchorId){
+async function copyNoteBatch(anchorId,button){
  const result=collectNoteBatch(anchorId,false);if(!result.ok){notify(result.error);refreshNoteBatch(anchorId);return}
+ if(button){button.disabled=true;button.textContent='Copying…'}
  try{
   const el=$('noteBatchStatus');if(el)el.textContent='Retrieving selected parts…';
   const count=await copyRequestedText(async()=>{const rows=await fetchBatchBodies(result);return rows.map(t=>t.text).join('')});
+  if(button?.isConnected){button.textContent='Copied';setTimeout(()=>{button.textContent='Copy all';button.disabled=false},1800)}
   notify('Copied '+result.rows.length+' parts · '+count.toLocaleString()+' characters');
   const status=$('noteBatchStatus');if(status)status.textContent='Complete text copied.';
- }catch(e){if(!endingDeviceSession){notify('Copy failed: '+String(e.message||e));const el=$('noteBatchStatus');if(el)el.textContent='Unable to copy. Refresh and retry, or download the file.';scheduleSync(0)}}
+ }catch(e){if(button?.isConnected){button.textContent='Copy all';button.disabled=false}if(!endingDeviceSession){notify('Copy failed: '+String(e.message||e));const el=$('noteBatchStatus');if(el)el.textContent='Unable to copy. Refresh and retry, or download the file.';scheduleSync(0)}}
 }
 async function downloadNoteBatch(anchorId){
  const result=collectNoteBatch(anchorId,false);if(!result.ok){notify(result.error);refreshNoteBatch(anchorId);return}

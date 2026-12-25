@@ -1,7 +1,7 @@
 import {F,db,pulse,doc,col,get,source,pathFor,$,escape as esc,fmt,left,labels,auth,action,icon,brand,random,notify,message} from './common.js';
 
 // Each list button reads its own record. Editors read the current draft.
-export function addNoteCopy(header,body,read=()=>body.value){
+export function addNoteCopy(header,body,read=()=>body.value,group=null){
  const button=document.createElement('button'),feedback=document.createElement('small');
  button.type='button';
  button.className='primary';
@@ -12,24 +12,30 @@ export function addNoteCopy(header,body,read=()=>body.value){
  let timeout;
  function reset(){
   clearTimeout(timeout);
-  button.innerHTML=icon('copy',16)+' Copy';
-  button.disabled=!read().length;
+  button.innerHTML=icon('copy',16)+(group?' Copy all':' Copy');
+  button.disabled=group?!group.ready:!read().length;
   feedback.hidden=true;
   feedback.replaceChildren();
  }
  button.onclick=async()=>{
-  const text=read();
+  let text;
+  try{text=read()}catch{
+   reset();
+   feedback.textContent='This note is too large to copy in one go. Copy the parts individually.';
+   feedback.hidden=false;
+   return;
+  }
   if(!text)return;
   clearTimeout(timeout);
   try{
    await navigator.clipboard.writeText(text);
-   if(!button.isConnected||read()!==text)return;
+   if(!button.isConnected||(!group&&read()!==text))return;
    feedback.hidden=true;
    feedback.replaceChildren();
    button.innerHTML=icon('check',16)+' Copied';
    timeout=setTimeout(()=>{if(button.isConnected)reset()},1800);
   }catch{
-   if(!button.isConnected||read()!==text)return;
+   if(!button.isConnected||(!group&&read()!==text))return;
    reset();
    // Use a native selection so a trailing line break is retained on manual copy.
    feedback.textContent='Automatic copy unavailable. The note is selected for manual copying.';
@@ -54,12 +60,66 @@ export function addNoteCopy(header,body,read=()=>body.value){
  return button;
 }
 
+// Group the complete snapshot before applying search. A title is not a batch ID.
+function splitNotes(records){
+ const groups=new Map();
+ for(const note of records){
+  const b=note.noteBatch;
+  if(note.type!=='note'||typeof b?.id!=='string'||!/^note-batch-[a-zA-Z0-9_-]+$/.test(b.id))continue;
+  if(!groups.has(b.id))groups.set(b.id,{info:b,parts:[]});
+  groups.get(b.id).parts.push(note);
+ }
+ for(const [id,g] of groups){
+  const {total,name,filename,originalLength}=g.info;
+  if(!Number.isSafeInteger(total)||total<2||total>10000){groups.delete(id);continue}
+  const indexes=new Set();
+  let conflict=typeof name!=='string'||!name.trim()||name.length>160||
+    typeof filename!=='string'||!filename||filename.length>200||
+    !Number.isSafeInteger(originalLength)||originalLength<1||originalLength>total*100000;
+  let nonempty=false;
+  for(const note of g.parts){
+   const b=note.noteBatch;
+   if(b.total!==total||b.name!==name||b.filename!==filename||b.originalLength!==originalLength||
+      !Number.isSafeInteger(b.index)||b.index<1||b.index>total||indexes.has(b.index)||
+      typeof note.text!=='string'||note.text.length>100000)conflict=true;
+   indexes.add(b.index);
+   if(note.text?.length)nonempty=true;
+  }
+  if(!conflict)g.parts.sort((a,b)=>a.noteBatch.index-b.noteBatch.index);
+  g.problem=conflict?'Conflicting parts':indexes.size!==total?'Missing parts':!nonempty?'Empty note':'';
+  g.ready=!g.problem;
+ }
+ return groups;
+}
+
+function showSplitNotes(container,shown,groups){
+ if(!groups.size||!shown.length)return;
+ const cards=new Map(shown.map((note,i)=>[note,container.children[i]])),rendered=new Set();
+ for(const note of shown){
+  const group=groups.get(note.noteBatch?.id);
+  if(!group||rendered.has(group))continue;
+  rendered.add(group);
+  const {info,parts,problem}=group,visible=parts.filter(part=>cards.has(part));
+  const section=document.createElement('section');
+  section.className='card stack note-batch';
+  const count=problem?parts.length+' of '+info.total+' parts · '+problem:
+    info.total+' parts'+(visible.length<info.total?' · '+visible.length+' shown':'');
+  const title=typeof info.name==='string'&&info.name.trim()?info.name:'Split note';
+  section.innerHTML='<div class="wide noWrap"><div class="grow"><h3>'+esc(title)+'</h3><small'+(problem?' class="amber"':'')+'>'+esc(count)+'</small></div></div><div class="guestgrid"></div>';
+  // Join lazily, using the saved part numbers and no extra separators.
+  addNoteCopy(section.firstElementChild,null,()=>parts.map(part=>part.text).join(''),group);
+  cards.get(note).before(section);
+  const grid=section.lastElementChild;
+  for(const part of visible)grid.append(cards.get(part));
+ }
+}
+
 // Every new grant replaces the complete view, including an open editor.
 let generation=0;
 export async function viewer(p,leave,lose){
  const gen=++generation,valid=()=>gen===generation&&$('guest');
  const has=k=>p.scopes.includes(k),types=['tv','movie','note'].filter(has),picks=has('picks');
- let records=[],filter='',mode=picks?'picks':types[0],busy=false,dirty=false;
+ let records=[],groups=new Map(),filter='',mode=picks?'picks':types[0],busy=false,dirty=false;
  const root=$('guest');root.className='wrap stack big';
  root.innerHTML=`<header class="wide noWrap">${brand(p.kind==='pair'?'Paired browser':picks?'Selected titles':'Shared library')}<div class="row"><span class="timer mint" id="remaining">${left(p.end)}</span><button id="leave" class="headerbtn" aria-label="Lock this browser">${icon('lock',17)}<span class="optional">Lock</span></button></div></header>
  <div class="wide"><h1>${picks?'Shared picks':'Watch History'}</h1><div class="actions">
@@ -99,7 +159,10 @@ export async function viewer(p,leave,lose){
    }else for(const type of types){
     if(type==='note'){
      const snap=await F.getDocsFromServer(F.query(col(source),F.where('item.type','==','note')));
-     for(const d of snap.docs){const i=d.data().item;if(!i.trashedAt)rows.push({id:d.id,type,title:i.title,text:i.text||'',updatedAt:i.updatedAt})}
+     for(const d of snap.docs){
+      const i=d.data().item;
+      if(!i.trashedAt&&typeof i.text==='string')rows.push({id:d.id,type,title:i.title,text:i.text,updatedAt:i.updatedAt,noteBatch:i.noteBatch});
+     }
     }else{
      const shelf='whShelf/'+type+'/';
      const snap=await F.getDocsFromServer(col(shelf+'cards'));
@@ -108,6 +171,7 @@ export async function viewer(p,leave,lose){
     }
    }
    if(!valid())return;
+   groups=splitNotes(rows);
    records=rows.sort((a,b)=>a.title.localeCompare(b.title));paint();
   }finally{busy=false}
  }
@@ -142,6 +206,7 @@ export async function viewer(p,leave,lose){
    if($('remove'+i))$('remove'+i).onclick=()=>remove(r);
    if($('watched'+i))$('watched'+i).onclick=safe(()=>seen(r));
   });
+  if(notes)showSplitNotes($('items'),shown,groups);
  }
  function writeNew(batch,row){
   const {type}=row;
@@ -204,7 +269,7 @@ export async function viewer(p,leave,lose){
   await load();
  }
  if($('export'))$('export').onclick=()=>{
-  const file=new Blob([JSON.stringify(records.map(({id,updatedAt,...x})=>x),null,2)],{type:'application/json'});
+  const file=new Blob([JSON.stringify(records.map(({id,updatedAt,noteBatch,...x})=>x),null,2)],{type:'application/json'});
   const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download='Watch-History-shared.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
  };
  if($('import')){

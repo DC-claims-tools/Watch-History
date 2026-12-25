@@ -1,6 +1,6 @@
 import {A,F,auth,db,get,doc,gatePath,stamp,random,visitorLogin,ownerLogin,$,escape as esc,fmt,left,open,usable,grant,device,message,notify,action,icon,brand,qrBox,mirrors,writer} from './common.js';
 import qr from './qrcode.js';
-import {viewer,addNoteCopy} from './viewer.js?v=note-copy-2';
+import {viewer,addNoteCopy} from './viewer.js?v=note-copy-all-1';
 
 const params=new URLSearchParams(location.search);
 const ticket=new URLSearchParams(location.hash.slice(1)).get('ticket');
@@ -14,7 +14,7 @@ function page(){
  original=document.createDocumentFragment();
  while(document.body.firstChild)original.appendChild(document.body.firstChild);
  style=document.querySelector('head style');if(style)style.disabled=true;
- css=document.createElement('link');css.rel='stylesheet';css.href=new URL('control/control.css',base);document.head.append(css);
+ css=document.createElement('link');css.rel='stylesheet';css.href=new URL('control/control.css?v=note-copy-all-1',base);document.head.append(css);
  document.body.innerHTML='<div class="wrap narrow stack big" id="guest"></div><div id="toast" role="status" hidden></div>';
  document.documentElement.classList.remove('gate-loading');
 }
@@ -33,7 +33,7 @@ function library(kind){
    initial=false;
   },()=>{if(kind==='full'&&!dead)end()}));
  }
- const s=document.createElement('script');s.src=new URL('watch-app-v31.js?v=note-copy-1',base);s.onerror=()=>window.showStartupError('The library could not load. Please refresh.');document.body.append(s);document.documentElement.classList.remove('gate-loading');
+ const s=document.createElement('script');s.src=new URL('watch-app-v31.js?v=note-copy-all-1',base);s.onerror=()=>window.showStartupError('The library could not load. Please refresh.');document.body.append(s);document.documentElement.classList.remove('gate-loading');
 }
 function wipe(){
  dead=true;for(const off of stop)off();stop=[];clearInterval(interval);clearInterval(heartbeat);clearInterval(clock);

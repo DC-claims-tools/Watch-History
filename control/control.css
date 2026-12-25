@@ -37,3 +37,8 @@ dialog{padding:20px;border-radius:18px;color:var(--fg);border:1px solid #40545e;
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 @media(max-width:460px){header .row{gap:6px}header .headerbtn{padding:8px;gap:4px;font-size:12px}header #health{font-size:0;gap:0;padding:5px}header #health.away{font-size:0}header .brand{font-size:15px;gap:7px}header .brand small{font-size:11px}header .mark{width:35px;height:35px}header .logout span{display:none}}
 @media(max-width:355px){header .mark,header #health{display:none}}
+.note-batch{grid-column:1/-1;padding:16px;gap:12px}
+.note-batch>.wide{gap:10px}
+.note-batch .guestgrid{align-items:stretch}
+.note-batch button:disabled{cursor:default}
+@media(max-width:480px){.note-batch{padding:12px}.note-batch>.wide button{padding-inline:10px}}
