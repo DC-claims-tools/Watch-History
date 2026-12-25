@@ -1,6 +1,6 @@
 # Watch History
 
-[Open Watch History](https://dc-claims-tools.github.io/Watch-History/) · [Open the controller](https://dc-claims-tools.github.io/Watch-History/control/)
+[Open Watch History](https://dc-claims-tools.github.io/Watch-History/) · [Cloudflare mirror](https://watchlog-2m0.pages.dev/) · [Open the controller](https://dc-claims-tools.github.io/Watch-History/control/)
 
 ## Controller activation
 
@@ -11,7 +11,7 @@ GitHub Pages serves the interface. Only the deployed Firestore rules enforce pri
 3. Copy the personalized rules from the controller. Keep a copy of the deployed rules and preserve rules for any unrelated collections. Publish the prepared rules under Firestore Database → Rules. Never publish an unfilled template. The template in `firestore.rules` matches `control/watch.rules`. The older owner-only file does not support sharing.
 4. Return to the controller, check activation, and select **Activate private mode**. It verifies access using empty test paths, checks anonymous sign-in and prepares separate title and viewing-date records. Public access starts off. Refresh older tabs. Verify owner access, a signed-out browser and a paired browser before sharing real information.
 
-On Spark, the free quota is finite. No Cloud Functions, paid authentication, billing setup or paid subscriptions are required. When a quota is exhausted, access or changes can fail until it resets. Use the [Firestore usage dashboard](https://console.firebase.google.com/project/watch-history-31e22/firestore/usage) to monitor usage.
+On Spark, the free quota is finite. No Cloud Functions, paid authentication, billing setup or paid subscriptions are required. When a quota is exhausted, access or changes can fail until it resets. Use the [Firestore usage dashboard](https://console.firebase.google.com/project/watch-history-31e22/firestore/databases/-default-/usage) to monitor usage.
 
 ## Controls
 

@@ -58,7 +58,7 @@ async function install(user){
  <section class="card stack"><span class="eyebrow">One-time setup</span><h2>Protect your library</h2><p>Owner account <b>${esc(user.email)}</b></p><div class="notice warn">Access controls are inactive. Privacy is unverified until the database accepts the rules.</div>
  <p>These rules are linked to this Google account. They keep Watch History records in place and preserve the existing private title lists.</p>
  <button id="copyRules" class="primary">${icon('copy')} Copy my Firebase rules</button>
- <p>Open <a href="${consoleBase}firestore/rules" target="_blank" rel="noopener">Firestore Rules</a> for Watch History. Keep a copy of your current rules. If this project has other collections, retain their rules. Publish the prepared rules, then return here.</p>
+ <p>Open <a href="${consoleBase}firestore/databases/-default-/security/rules" target="_blank" rel="noopener">Firestore Rules</a> for Watch History. Keep a copy of your current rules. If this project has other collections, retain their rules. Publish the prepared rules, then return here.</p>
  <details><summary>Review prepared rules</summary><textarea id="rules" rows="9" readonly></textarea></details>
  <button id="check">${icon('refresh')} Check activation</button><small>Only the Firebase project administrator can publish these rules. Never share a password or service account key.</small></section>`;
  $('rules').value=filled;
