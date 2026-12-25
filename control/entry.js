@@ -1,6 +1,6 @@
 import {A,F,auth,db,get,doc,gatePath,stamp,random,visitorLogin,ownerLogin,$,escape as esc,fmt,left,open,usable,grant,device,message,notify,action,icon,brand,qrBox,mirrors,writer} from './common.js';
 import qr from './qrcode.js';
-import {viewer} from './viewer.js';
+import {viewer,addNoteCopy} from './viewer.js?v=note-copy-1';
 
 const params=new URLSearchParams(location.search);
 const ticket=new URLSearchParams(location.hash.slice(1)).get('ticket');
@@ -23,7 +23,7 @@ function library(kind){
  mode=kind;
  if(original){css.remove();if(style)style.disabled=false;document.body.replaceChildren(original);original=null}
  if(kind!=='legacy'){
-  window.watchAccess={kind,auth,mirrors,end,leave,writer};
+  window.watchAccess={kind,auth,mirrors,end,leave,writer,addNoteCopy};
   let initial=true,delay;
   stop.push(F.onSnapshot(doc('whPulse/latest'),{includeMetadataChanges:true},s=>{
    if(dead||s.metadata.fromCache||s.metadata.hasPendingWrites)return;
@@ -33,7 +33,7 @@ function library(kind){
    initial=false;
   },()=>{if(kind==='full'&&!dead)end()}));
  }
- const s=document.createElement('script');s.src=new URL('watch-app-v31.js?v=access-1',base);s.onerror=()=>window.showStartupError('The library could not load. Please refresh.');document.body.append(s);document.documentElement.classList.remove('gate-loading');
+ const s=document.createElement('script');s.src=new URL('watch-app-v31.js?v=note-copy-1',base);s.onerror=()=>window.showStartupError('The library could not load. Please refresh.');document.body.append(s);document.documentElement.classList.remove('gate-loading');
 }
 function wipe(){
  dead=true;for(const off of stop)off();stop=[];clearInterval(interval);clearInterval(heartbeat);clearInterval(clock);

@@ -1906,6 +1906,13 @@ async function editNote(id){
   $('noteCategory').value=category;
   const editor=$('noteText');editor.value=body;
   noteSession.rawText=body;noteSession.displayText=editor.value;body='';
+  if(window.watchAccess?.addNoteCopy){
+    const label=$('noteForm').querySelector('label[for="noteText"]');
+    const header=document.createElement('div');header.className='split';
+    label.before(header);header.append(label);
+    const session=noteSession;
+    window.watchAccess.addNoteCopy(header,editor,()=>editor.value===session.displayText?session.rawText:editor.value);
+  }
   const update=()=>{$('noteCount').textContent=(editor.value===noteSession.displayText?noteSession.rawText:editor.value).length.toLocaleString()+' / 100,000 characters'};
   const dirty=()=>{if(!noteSession)return;noteSession.dirty=true;noteSession.editVersion++;update();$('noteAutoStatus').textContent='Unsaved changes…';clearTimeout(autosaveTimer);autosaveTimer=setTimeout(()=>flushNote(false),1800)};
   for(const k of ['noteTitle','noteText','noteCategory'])$(k).addEventListener('input',dirty);

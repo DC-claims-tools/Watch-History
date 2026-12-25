@@ -1,5 +1,55 @@
 import {F,db,pulse,doc,col,get,source,pathFor,$,escape as esc,fmt,left,labels,auth,action,icon,brand,random,notify,message} from './common.js';
 
+// Copy only the open note. The editor may have newer text than the saved record.
+export function addNoteCopy(header,body,read=()=>body.value){
+ const button=document.createElement('button'),feedback=document.createElement('small');
+ button.type='button';
+ button.className='primary';
+ button.style.cssText='display:inline-flex;align-items:center;gap:7px;flex:none;white-space:nowrap';
+ button.setAttribute('aria-live','polite');
+ feedback.setAttribute('role','status');
+ feedback.hidden=true;
+ let timeout;
+ function reset(){
+  clearTimeout(timeout);
+  button.innerHTML=icon('copy',16)+' Copy';
+  button.disabled=!read().length;
+  feedback.hidden=true;
+ }
+ button.onclick=async()=>{
+  const text=read();
+  if(!text)return;
+  clearTimeout(timeout);
+  try{
+   await navigator.clipboard.writeText(text);
+   if(!button.isConnected||read()!==text)return;
+   feedback.hidden=true;
+   button.innerHTML=icon('check',16)+' Copied';
+   timeout=setTimeout(()=>{if(button.isConnected)reset()},1800);
+  }catch{
+   if(!button.isConnected||read()!==text)return;
+   reset();
+   // Use a native selection so a trailing line break is retained on manual copy.
+   let field=body;
+   if(!(body instanceof HTMLTextAreaElement)){
+    field=document.createElement('textarea');
+    field.readOnly=true;
+    field.rows=9;
+    field.setAttribute('aria-label','Note text');
+    field.value=text;
+    body.replaceChildren(field);
+   }
+   field.focus();field.select();
+   feedback.textContent='Automatic copy unavailable. The note is selected for manual copying.';
+   feedback.hidden=false;
+  }
+ };
+ header.append(button);
+ header.after(feedback);
+ body.addEventListener('input',reset);
+ reset();
+}
+
 // Every new grant replaces the complete view, including an open editor.
 let generation=0;
 export async function viewer(p,leave,lose){
@@ -71,7 +121,11 @@ export async function viewer(p,leave,lose){
   ${i.type==='movie'&&has('edit')&&has('history')?`<button id="watched${n}">${i.entries.length?'Undo watched':'Mark watched'}</button>`:''}
   ${has('delete')?`<button id="remove${n}" class="danger">Delete</button>`:''}</div>`}</article>`).join('')||'<p class="notice">Nothing to show here.</p>';
   shown.forEach((r,i)=>{
-   if($('read'+i))$('read'+i).onclick=()=>draw('<h2>'+esc(r.title)+'</h2><div class="text">'+esc(r.text)+'</div>');
+   if($('read'+i))$('read'+i).onclick=()=>{
+    draw('<div class="wide noWrap" id="noteHeader"><h2 class="grow" style="overflow-wrap:anywhere">'+esc(r.title)+'</h2></div><div id="noteBody" tabindex="0" class="text" style="max-height:52svh;overflow:auto;user-select:text"></div>');
+    $('noteBody').textContent=r.text;
+    addNoteCopy($('noteHeader'),$('noteBody'),()=>r.text);
+   };
    if($('update'+i))$('update'+i).onclick=()=>edit(r);
    if($('remove'+i))$('remove'+i).onclick=()=>remove(r);
    if($('watched'+i))$('watched'+i).onclick=safe(()=>seen(r));
@@ -101,8 +155,9 @@ export async function viewer(p,leave,lose){
  }
  function edit(r){
   const note=mode==='note';
-  draw(`<h2>${r?'Edit':'Add'} ${note?'note':mode==='tv'?'TV show':'movie'}</h2><label class="caption">Title<input id="title" maxlength="200"></label>${note?'<label class="caption">Text<textarea rows="9" id="body" maxlength="100000"></textarea></label>':'<label class="caption">Year<input id="year" inputmode="numeric" maxlength="4"></label>'}<button class="primary" id="submit">Save</button>`);
+  draw(`<div class="wide noWrap" id="editHeader"><h2>${r?'Edit':'Add'} ${note?'note':mode==='tv'?'TV show':'movie'}</h2></div><label class="caption">Title<input id="title" maxlength="200"></label>${note?'<label class="caption">Text<textarea rows="9" id="body" maxlength="100000"></textarea></label>':'<label class="caption">Year<input id="year" inputmode="numeric" maxlength="4"></label>'}<button class="primary" id="submit">Save</button>`);
   $('title').value=r?.title||'';$(note?'body':'year').value=note?r?.text||'':r?.year||'';
+  if(note)addNoteCopy($('editHeader'),$('body'));
   drawer.oninput=()=>dirty=true;
   $('submit').onclick=safe(async()=>{
    const title=$('title').value.trim(),text=$('body')?.value||'',year=$('year')?.value.trim()||'';
