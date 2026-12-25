@@ -25,6 +25,7 @@ function checkIdle(){
 }
 function markInteraction(){if(endingDeviceSession||checkIdle())return;lastInteraction=Date.now();scheduleIdle()}
 function clearSession(){
+ if(window.watchAccess?.kind==='full'){window.watchAccess.leave();return}
  if(endingDeviceSession)return;
  const u=new URL(location.href);u.searchParams.set('cleared','1');
  stopDeviceSession();
@@ -51,6 +52,7 @@ function normalizeMovieKey(value){
  return key.length<=2048&&/^(?:[a-fA-F0-9]{32}|[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.test(key)?key:'';
 }
 function readLegacyMovieKey(){
+ if(window.watchAccess?.kind==='full')return '';
  try{return normalizeMovieKey(JSON.parse(window.localStorage.getItem(CONFIG)||'{}')?.tmdb)}catch{return ''}
 }
 function movieCredential(){
@@ -182,7 +184,7 @@ async function save(t,{close=true,message='Changes'}={}){
 function confirmSaveReceipt(){if(!saveReceipt||!syncVerified)return;const receipt=saveReceipt;saveReceipt=null;if(db.items[receipt.id]?.updatedAt===receipt.at)notify(receipt.message+' saved online')}
 
 function poster(t){let url=safeUrl(t.poster);return url?`<img class="poster" src="${esc(url)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=poster>▶</span>'">`:`<span class="poster" aria-hidden="true">${t.type==='movie'?'▰':'▶'}</span>`}
-const navs=[['library','Library'],['discover','Search'],['history','History'],['statistics','Statistics'],['notepad','Notepad'],['calendar','Release calendar'],['collections','Collections'],['recommend','Recommendations'],['global','Global search'],['settings','Settings']];let lastNavScroll=0,navScrollDirection=0,navScrollDistance=0,navHidden=false;
+const navs=[['library','Library'],['discover','Search'],['history','History'],['statistics','Statistics'],['notepad','Notepad'],['calendar','Release calendar'],['collections','Collections'],['recommend','Recommendations'],['global','Global search'],['settings','Settings']];if(window.watchAccess?.kind==='full')navs.pop();let lastNavScroll=0,navScrollDirection=0,navScrollDistance=0,navHidden=false;
 function showMenuStrip(){navHidden=false;$('menuStrip').classList.remove('scroll-hidden')}
 function updateMenuOnScroll(){const y=Math.max(0,window.scrollY||0),delta=y-lastNavScroll;lastNavScroll=y;if(y<=100||$('navigationDrawer').open||$('modal').open){navScrollDistance=0;navScrollDirection=0;showMenuStrip();return}if(!delta)return;const direction=Math.sign(delta);if(direction!==navScrollDirection){navScrollDirection=direction;navScrollDistance=0}navScrollDistance+=Math.abs(delta);if(direction>0&&navScrollDistance>=24&&!navHidden){navHidden=true;$('menuStrip').classList.add('scroll-hidden')}else if(direction<0&&navScrollDistance>=12&&navHidden){showMenuStrip()}}
 window.addEventListener('scroll',updateMenuOnScroll,{passive:true});
@@ -194,7 +196,7 @@ function outsideNavigation(e){const d=$('navigationDrawer'),r=d.getBoundingClien
 $('navigationDrawer').addEventListener('pointerdown',e=>{navBackdropStart=outsideNavigation(e)});
 $('navigationDrawer').addEventListener('pointercancel',()=>{navBackdropStart=false});
 $('navigationDrawer').addEventListener('click',e=>{if(navBackdropStart&&outsideNavigation(e))closeNavigation();navBackdropStart=false});
-function go(v){if(endingDeviceSession)return;clearActionStatus();closeNavigation();cancelSearch();filtersExpanded=false;savedTitleSearch.tv=savedTitleSearch.movie='';view=v;query='';render();showMenuStrip();window.scrollTo(0,0);lastNavScroll=0;navScrollDistance=0;navScrollDirection=0;if(v==='notepad')scheduleSync(0)}
+function go(v){if(v==='settings'&&window.watchAccess?.kind==='full')return;if(endingDeviceSession)return;clearActionStatus();closeNavigation();cancelSearch();filtersExpanded=false;savedTitleSearch.tv=savedTitleSearch.movie='';view=v;query='';render();showMenuStrip();window.scrollTo(0,0);lastNavScroll=0;navScrollDistance=0;navScrollDirection=0;if(v==='notepad')scheduleSync(0)}
 function old_render(){$('nav').innerHTML=navs.map(([v,label])=>`<button class="${view===v?'active':''}" ${view===v?'aria-current="page"':''} onclick="go('${v}')"><span>${label}</span><span class="nav-chevron" aria-hidden="true">›</span></button>`).join('');$('currentSection').textContent=navs.find(([v])=>v===view)?.[1]||'Library';$('cloudState').textContent=cloudStatus();if(view==='library')renderLibrary();else if(view==='discover')renderDiscover();else if(view==='history')renderHistory();else if(view==='statistics')renderStatistics();else if(view==='notepad')renderNotepad();else renderSettings()}
 function syncPanel(){
  if(localSaveError)return '<div class="panel" role="alert"><strong>Cloud save failed</strong><p class="error">'+esc(localSaveError)+'</p></div>';
@@ -467,7 +469,7 @@ async function fetchSeasons(t){if(t.source!=='maze')return;const list=await getJ
 const CATALOGUE_CHECKS='watch-history-catalogue-checks-v1',CATALOGUE_INTERVAL=60*60*1000;
 let catalogueChecks={},catalogueBusy=false,catalogueTimer=null;const refreshingTitles=new Set();try{catalogueChecks=JSON.parse(deviceStorage.getItem(CATALOGUE_CHECKS)||'{}')||{}}catch(e){}
 function rememberCatalogue(id,delay=CATALOGUE_INTERVAL){catalogueChecks[id]=Date.now()+delay;try{deviceStorage.setItem(CATALOGUE_CHECKS,JSON.stringify(catalogueChecks))}catch(e){}}
-function queueCatalogue(delay=1200){if(movieImportBusy||englishImportBusy||!storageReady||!hasServerSnapshot||endingDeviceSession||catalogueTimer!==null||catalogueBusy||navigator.onLine===false||document.visibilityState==='hidden')return;catalogueTimer=setTimeout(()=>{catalogueTimer=null;refreshCatalogue()},delay)}
+function queueCatalogue(delay=1200){if(window.watchAccess?.kind==='full')return;if(movieImportBusy||englishImportBusy||!storageReady||!hasServerSnapshot||endingDeviceSession||catalogueTimer!==null||catalogueBusy||navigator.onLine===false||document.visibilityState==='hidden')return;catalogueTimer=setTimeout(()=>{catalogueTimer=null;refreshCatalogue()},delay)}
 async function updateCatalogue(id,force=false){if(refreshingTitles.has(id)||navigator.onLine===false)return false;const original=db.items[id];if(!original||disposableImportedTitle(original)||original.source!=='maze'||!original.externalId||(!force&&catalogueChecks[id]>Date.now()))return false;refreshingTitles.add(id);try{const base='https://api.tvmaze.com/shows/'+encodeURIComponent(original.externalId),show=await getJSON(base+'?embed=episodes'),list=show?._embedded?.episodes;if(!Array.isArray(list))throw Error('Episode list unavailable');let premieres=null;try{let seasons=await getJSON(base+'/seasons');if(Array.isArray(seasons))premieres=Object.fromEntries(seasons.filter(s=>Number.isInteger(s.number)&&s.premiereDate).map(s=>[s.number,s.premiereDate]))}catch(e){/* episode dates remain available if season endpoint fails */}const latest=db.items[id];if(!latest||latest.externalId!==original.externalId)return false;if(!list.length&&episodes(latest).length)throw Error('Empty catalogue, keeping existing episodes');const next=copyTitle(id);applyCatalogue(next,show,list,premieres,true);if(JSON.stringify(next)!==JSON.stringify(latest)){if(!await recordUpdate(next,true))throw Error('Unable to save catalogue');if(view==='library'&&$('cards')&&!$('modal').open&&document.activeElement?.id!=='librarySearch'&&!query.trim())renderLibrary()}rememberCatalogue(id);return true}catch(e){rememberCatalogue(id,/429/.test(e.message)?60000:5*60000);return false}finally{refreshingTitles.delete(id)}}
 async function refreshCatalogue(){if(movieImportBusy||englishImportBusy||catalogueBusy||repairBusy||navigator.onLine===false||document.visibilityState==='hidden')return;catalogueBusy=true;try{const ids=all().filter(t=>t.source==='maze'&&!disposableImportedTitle(t)&&(!catalogueChecks[t.id]||catalogueChecks[t.id]<=Date.now())).map(t=>t.id);for(const id of ids){if(movieImportBusy||englishImportBusy||repairBusy||navigator.onLine===false||document.visibilityState==='hidden')break;await updateCatalogue(id);await new Promise(resolve=>setTimeout(resolve,1200))}}finally{catalogueBusy=false}}
 
@@ -663,12 +665,12 @@ async function syncNow(){
    hasServerSnapshot=true;syncVerified=true;syncError='';syncLast=now();retryDelay=2000;
    confirmSaveReceipt();if(changed)repaintRemote();else updateSyncDisplay();updateEnglishImportPanel();updateMovieImportPanel();
   });
-  if(hasServerSnapshot&&!legacyCheckStarted){legacyCheckStarted=true;checkLegacyCopies().catch(e=>{legacyStatus='Old browser storage could not be checked: '+String(e.message||e);updateLegacyStatus()})}
+  if(window.watchAccess?.kind!=='full'&&hasServerSnapshot&&!legacyCheckStarted){legacyCheckStarted=true;checkLegacyCopies().catch(e=>{legacyStatus='Old browser storage could not be checked: '+String(e.message||e);updateLegacyStatus()})}
   queueCatalogue();
  }catch(e){
   if(endingDeviceSession)return;
   syncError=e.message||String(e);syncVerified=false;hasServerSnapshot=false;
-  if(e.code==='permission-denied'){if(unsub){unsub();unsub=null}installCloudRows(new Map());repaintRemote()}
+  if(e.code==='permission-denied'){if(window.watchAccess?.kind==='full')return window.watchAccess.end();if(unsub){unsub();unsub=null}installCloudRows(new Map());repaintRemote()}
   else retrySync();
  }finally{syncBusy=false;if(!endingDeviceSession){updateSyncDisplay();if(syncRequested)scheduleSync(0)}}
 }
@@ -679,7 +681,7 @@ async function initCloud(){
   const [app,authmod]=await Promise.all([import(base+'firebase-app.js'),import(base+'firebase-auth.js')]);
   const instance=app.getApps().find(a=>a.name==='watch-history-public')||app.initializeApp(config.firebase,'watch-history-public');
   if(endingDeviceSession)return;
-  const auth=authmod.initializeAuth(instance,{persistence:authmod.inMemoryPersistence,popupRedirectResolver:authmod.browserPopupRedirectResolver});
+  const auth=window.watchAccess?.auth||authmod.initializeAuth(instance,{persistence:authmod.inMemoryPersistence,popupRedirectResolver:authmod.browserPopupRedirectResolver});
   cloud={auth,authmod,rest:WatchCloud.client(config.firebase,()=>auth.currentUser?.getIdToken()||Promise.resolve(''),sessionAbort.signal)};
   await auth.authStateReady();scheduleSync(0);
  }catch(e){syncError=e.message||String(e);retrySync()}finally{cloudStarting=false;updateSyncDisplay()}
@@ -690,6 +692,7 @@ async function secureSignIn(){
  catch(e){notify('Sign-in failed: '+String(e.message||e))}
 }
 async function secureSignOut(){
+ if(window.watchAccess){if(await flushNote(true)&&!localSaving){stopDeviceSession();location.replace('./?locked=owner')}return}
  if(!cloud?.auth||!await flushNote(true)||localSaving)return;
  if(unsub){unsub();unsub=null}
  await cloud.authmod.signOut(cloud.auth);installCloudRows(new Map());hasServerSnapshot=false;syncVerified=false;render();scheduleSync(0);
@@ -697,7 +700,7 @@ async function secureSignOut(){
 function pushRecord(){queueCatalogue()}
 window.addEventListener('online',()=>{if($('watchLoading')){syncError='';refreshWatchLoading()}scheduleSync(0);queueCatalogue(0)});
 window.addEventListener('offline',()=>{syncVerified=false;updateSyncDisplay()});
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&storageReady&&!endingDeviceSession&&!checkIdle()){scheduleSync(0);queueCatalogue(0)}});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&storageReady&&!endingDeviceSession&&!checkIdle()){if(!window.watchAccess||!syncVerified)scheduleSync(0);queueCatalogue(0)}});
 
 const UPGRADE_CSS="\n.up-sync{margin-left:auto;font-size:11px;color:var(--muted);white-space:nowrap}.up-sync[data-state=ok]{color:var(--accent)}.up-sync+.header-action{margin-left:0}.up-library-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}.up-library-controls select{width:auto;max-width:100%}.up-size{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}.up-size input{width:100px;padding:0;accent-color:var(--accent)}.up-title-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px;margin:12px 0}.up-title-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;min-width:0;overflow:hidden;display:flex;flex-direction:column}.up-title-open{display:flex;gap:12px;text-align:left;align-items:flex-start;padding:12px;width:100%;background:transparent;border:0;border-radius:0;flex:1;font-weight:400}.up-title-text{min-width:0;flex:1;overflow-wrap:anywhere}.up-title-open .poster{flex:none;width:78px}.up-card-actions{display:flex;gap:5px;padding:7px 9px;border-top:1px solid var(--line);flex-wrap:wrap}.up-card-actions button{font-size:11px;padding:6px 8px}.up-title-grid.poster{grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--poster-size)),1fr))}.up-title-grid.poster .up-title-open{display:block}.up-title-grid.poster .poster{width:100%;aspect-ratio:2/3;margin-bottom:9px}.up-title-grid.list{grid-template-columns:1fr}.up-title-grid.list .up-title-card{flex-direction:row}.up-title-grid.list .up-title-open .poster{width:44px}.up-title-grid.list .up-card-actions{align-items:center;border-top:0}.up-title-grid.detail{grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr))}.up-title-grid.detail .poster{width:110px}.up-library-section{margin:14px 0}.up-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}.up-tiles .panel{margin:0}.up-calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin:14px 0;text-align:center}.up-day{min-height:70px;display:flex;flex-direction:column;align-items:flex-start;gap:5px;padding:8px;min-width:0;background:var(--panel2)}.up-day .meta{font-size:10px;overflow-wrap:anywhere;text-align:left}.up-day.today{border-color:var(--accent);color:var(--accent)}.up-day.blank{background:transparent;border:0}.up-checks{display:flex;flex-wrap:wrap;gap:12px;margin:14px 0}.up-checks label,.up-checkline{display:flex;align-items:center;gap:8px}.up-checks input,.up-checkline input{width:19px;height:19px;flex:none;accent-color:var(--accent)}.up-statbar{display:grid;grid-template-columns:minmax(65px,1fr) minmax(50px,2fr) auto;gap:9px;align-items:center;font-size:12px;margin:12px 0}.up-statbar span{overflow-wrap:anywhere}.up-cast{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:9px;margin:12px 0}.up-cast>div{padding:9px;background:var(--panel2);border-radius:8px}.up-note{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--panel);display:flex;flex-direction:column;min-width:0}.up-note .note-card{border:0;background:transparent;border-radius:0;width:100%;flex:1}.up-note.green{background:#20392f}.up-note.blue{background:#1e304d}.up-note.purple{background:#362945}.up-note.amber{background:#3c3320}.up-note.rose{background:#412a35}.up-format{gap:5px}.up-format button{padding:6px 9px;font-size:12px}.up-rich-preview{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px 0;min-height:30px}.up-rich-preview mark{background:#e5ce70;color:#161616}.up-rich-preview .up-checkline{margin:5px 0}.up-full-note{width:calc(100% - 12px);max-height:96dvh;height:96dvh}.up-full-note .note-editor{min-height:50dvh}.up-stats{margin-bottom:8px}[hidden]{display:none!important}\n@media(max-width:720px){.up-sync{font-size:10px}.up-title-grid,.up-title-grid.detail{grid-template-columns:1fr}.up-title-grid.poster{grid-template-columns:repeat(2,minmax(0,1fr))}.up-title-grid.list .up-title-card{flex-direction:column}.up-title-grid.list .up-card-actions{border-top:1px solid var(--line)}.up-day{padding:5px;min-height:54px}.up-day .meta{font-size:9px}.up-library-controls select{max-width:100%;flex:1}.up-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.up-size input{width:75px}.up-size{font-size:11px}.up-card-actions button{padding:7px 8px}}\n";
 
@@ -2052,11 +2055,12 @@ async function cleanHistoricalCloudData(){
  legacyStatus='Historical cloud cleanup complete.';updateLegacyStatus();notify(legacyStatus);
 }
 function renderSettings(){
+ if(window.watchAccess?.kind==='full')return;
  const account=cloud?.auth?.currentUser;
  $('main').innerHTML=renderPageHeader('Preferences','Settings','')+'<div id="settingsSync">'+syncPanel()+'</div>'+
  '<section class="panel"><h2>Cloud-only storage</h2><p class="muted">Notes, library and watch history save directly to Firebase. No persistent local library or backups. Closing or reloading discards working memory. Internet is required to save or load.</p><p class="notice">Cleanup buttons take effect immediately. Clear old browser copies also removes any unsynced older local records. Removing old trash and versions keeps current notes and active viewing history.</p><p id="legacyCleanupStatus" class="meta" role="status">'+esc(legacyStatus)+'</p><div class="row" style="margin-top:12px"><button onclick="clearLegacyCopies()">Clear old browser copies</button><button class="danger" onclick="cleanHistoricalCloudData()">Remove old trash and versions</button></div></section>'+
  '<section class="panel"><h3>Automatic memory clearing</h3><p class="muted">Clear the displayed library and any open notes after inactivity. No popup; unsaved text is discarded. Resume loads a fresh session. Note text is retrieved only when opened or copied.</p><label for="idleChoice">Clear after</label><select id="idleChoice" onchange="setIdleMinutes(this.value)">'+idleOptions.map(n=>'<option value="'+n+'" '+(n===idleMinutes?'selected':'')+'>'+(n?n+' minute'+(n===1?'':'s'):'Never automatically')+'</option>').join('')+'</select><div class="row" style="margin-top:12px"><button onclick="clearSession()">Clear session now</button></div><p class="notice">Only the timeout setting is kept in the URL. Clipboard and downloaded files are separate. Deletion and clearing actions run without confirmation; wait for the online save status before leaving.</p></section>'+
- '<section class="panel"><h3>Account and privacy</h3><p class="muted">Google sign-in alone does not protect the public database. Publish owner-only rules in Firebase to make it private and permit actual document deletion.</p>'+(account?'<p>Signed in for this page only: '+esc(account.email||'Google account')+'</p><p class="meta">Firebase UID: '+esc(account.uid)+'</p><button onclick="secureSignOut()">Sign out</button>':'<button onclick="secureSignIn()">Sign in with Google</button>')+'</section>'+
+ '<section class="panel"><h3>Account and privacy</h3><p class="muted"><a href="./control/" target="_blank" rel="noopener">Manage Watch History access</a> · Only deployed Firebase rules enforce privacy.</p>'+(account?'<p>Signed in for this page only: '+esc(account.email||'Google account')+'</p><p class="meta">Firebase UID: '+esc(account.uid)+'</p><button onclick="secureSignOut()">Sign out</button>':'<button onclick="secureSignIn()">Sign in with Google</button>')+'</section>'+
  '<section class="panel"><h3>Movie catalogue</h3><p class="muted">A saved key remains hidden in this field. Test the connection to check whether it works. Saving for all devices stores the credential in Firebase; until owner-only rules are deployed, it may be publicly readable. Use this session to avoid saving a new credential.</p><p class="notice" id="tmdbSharedStatus" role="status"></p><div class="field"><label for="tmdbKey">TMDB credential</label><input id="tmdbKey" type="password" placeholder="Paste TMDB API key or read access token" autocomplete="off" spellcheck="false"></div><div class="row"><button onclick="configureMovieKey(\'test\')">Test connection</button><button onclick="configureMovieKey(\'session\')">Use this session</button><button class="primary" onclick="saveSharedMovieCredential()">Save key for all devices</button></div></section>'+
  '<section class="panel"><h3>Library sections</h3><div class="up-checks">'+[['summary','Library overview'],['continue','Continue watching'],['pinned','Pinned titles section']].map(([k,l])=>'<label><input type="checkbox" '+(prefs[k]?'checked':'')+' onchange="setWorkspacePref(\''+k+'\',this.checked)">'+l+'</label>').join('')+'</div></section>'+
  '<section class="panel"><h3>Customize navigation</h3>'+[...navs].sort((a,b)=>(prefs.order.indexOf(a[0])<0?999:prefs.order.indexOf(a[0]))-(prefs.order.indexOf(b[0])<0?999:prefs.order.indexOf(b[0]))).map(([v,l])=>'<div class="historyline"><label class="grow up-checkline"><input type="checkbox" '+(!prefs.hiddenNav.includes(v)?'checked':'')+' '+(v==='settings'?'disabled':'')+' onchange="toggleNav(\''+v+'\',this.checked)">'+esc(l)+'</label><button onclick="moveNav(\''+v+'\',-1)">Up</button><button onclick="moveNav(\''+v+'\',1)">Down</button></div>').join('')+'</section>'+
@@ -2117,12 +2121,12 @@ function workspaceShortcut(e){
 async function boot(){
  try{
   const u=new URL(location.href);if(u.searchParams.has('device')){u.searchParams.delete('device');history.replaceState(null,'',u.href)}
-  if(u.searchParams.get('cleared')==='1'){endingDeviceSession=true;showClearedSession();return}
+  if(window.watchAccess?.kind!=='full'&&u.searchParams.get('cleared')==='1'){endingDeviceSession=true;showClearedSession();return}
   storageReady=true;initUpgrade();
   const launch=u.searchParams.get('watchlist');if(launch==='suggested'||launch==='english100'||launch==='movies100')view='recommend';else if(['recent','recent100','watchlist'].includes(launch))filter='Watchlist';
   render();
  }catch(e){console.error('Watch History startup:',e);window.showStartupError(e);return}
  retireOldCaches().catch(()=>{});initCloud();
- setInterval(()=>{if(endingDeviceSession)return;queueCatalogue(0);if(checkIdle())return;if(document.visibilityState==='visible')scheduleSync(0)},60000);
+ setInterval(()=>{if(endingDeviceSession)return;queueCatalogue(0);if(checkIdle())return;if(!window.watchAccess&&document.visibilityState==='visible')scheduleSync(0)},60000);
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();

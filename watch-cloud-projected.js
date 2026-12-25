@@ -91,7 +91,11 @@ function client(config,getToken,signal,fetcher=root.fetch.bind(root)){
  async function list(){
   // No note text or revisions are returned by any of these queries.
   const notes=await query(typeFilter('EQUAL',{stringValue:'note'}),NOTE_MASK);
-  const [other,deleted]=await Promise.all([
+  const paired=root.watchAccess?.kind==='full';
+  const [other,deleted]=paired?[
+   await query(typeFilter('IN',{arrayValue:{values:['movie','tv','note-category','collection'].map(stringValue=>({stringValue}))}}),null,notes.readTime),
+   {documents:[]}
+  ]:await Promise.all([
    query(typeFilter('NOT_EQUAL',{stringValue:'note'}),null,notes.readTime),
    query({unaryFilter:{field:{fieldPath:'deletedAt'},op:'IS_NOT_NULL'}},['deletedAt'],notes.readTime)
   ]);
@@ -129,8 +133,10 @@ function client(config,getToken,signal,fetcher=root.fetch.bind(root)){
     }
     rows.push({id:c.id,record:{...record,item:noteMeta(record.item)}});return write;
    });
-   const result=await request(':commit',{writes});
-   if(result.writeResults?.length!==writes.length)throw Error('Firebase save not confirmed. Refresh before retrying.');
+   const extra=root.watchAccess?edits.flatMap(c=>root.watchAccess.mirrors(prefix,expected.get(c.id)?.item,c.item,c.id,encodeFields)):[];
+   if(root.watchAccess)extra.push({update:{name:prefix+'/whPulse/latest',fields:encodeFields({writer:root.watchAccess.writer})},updateTransforms:[{fieldPath:'at',setToServerValue:'REQUEST_TIME'}]});
+   const result=await request(':commit',{writes:writes.concat(extra)});
+   if(result.writeResults?.length!==writes.length+extra.length)throw Error('Firebase save not confirmed. Refresh before retrying.');
    rows.forEach((x,i)=>{if(x.record)x.record._updateTime=result.writeResults[i].updateTime||result.commitTime});
    return {writes:rows,fallback:scrub};
   }

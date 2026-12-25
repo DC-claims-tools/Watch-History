@@ -1,0 +1,187 @@
+rules_version = '2';
+// Watch History only. Insert the Firebase UID of the owner's Google account before publishing.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owner() {
+      return request.auth != null
+        && request.auth.uid == 'REPLACE_WITH_YOUR_FIREBASE_UID'
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email_verified == true;
+    }
+    function visitor() {
+      return request.auth != null && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+    function self(uid) { return visitor() && request.auth.uid == uid; }
+    function gate() { return get(/databases/$(database)/documents/whGate/current).data; }
+    function pass() { return get(/databases/$(database)/documents/whGrants/$(request.auth.uid)).data; }
+    function now() { return request.time.toMillis(); }
+    function within(p) { return p.start <= now() && now() < p.end; }
+    function open(p) { return p.enabled == true && within(p); }
+    function valid(p,g) {
+      return within(p) && p.epoch == g.epoch
+        && (p.kind != 'public' || (open(g) && p.rev == g.rev));
+    }
+    function has(feature) {
+      return visitor() && valid(pass(), gate()) && feature in pass().scopes;
+    }
+    function media(t) { return t == 'tv' || t == 'movie'; }
+    function trusted() {
+      return visitor() && pass().kind == 'pair' && valid(pass(),gate())
+        && pass().scopes.hasAll(['tv','movie','history','note','edit','delete','transfer','full']);
+    }
+    function samePolicy(p,g) {
+      return p.start == g.start && p.end == g.end && p.epoch == g.epoch
+        && p.rev == g.rev && p.scopes == g.scopes;
+    }
+    function validLabel(s) { return s is string && s.size() > 0 && s.size() <= 64; }
+    function claim(p) {
+      let link = /databases/$(database)/documents/whInvites/$(p.token);
+      return p.token.matches('[a-f0-9]{48}') && get(link).data.used == ''
+        && getAfter(link).data.used == request.auth.uid && samePolicy(p,get(link).data);
+    }
+    function possibleGrant(p) {
+      return p.keys().hasOnly(['label','issued','last','kind','token','epoch','rev','start','end','scopes'])
+        && validLabel(p.label) && p.issued == request.time && p.last == request.time
+        && p.epoch == gate().epoch && within(p)
+        && ((p.kind == 'public' && p.token == '' && open(gate()) && samePolicy(p,gate()))
+            || (p.kind == 'link' && claim(p)));
+    }
+    match /whGate/current {
+      allow get: if true;
+      allow write: if owner();
+    }
+    // Invalidate other open workspaces without re-reading the library every minute.
+    match /whPulse/latest {
+      allow get: if owner() || trusted();
+      allow create, update: if (owner() || has('edit') || has('delete'))
+        && request.resource.data.keys().hasOnly(['writer','at'])
+        && request.resource.data.writer.matches('[a-f0-9]{24}')
+        && request.resource.data.at == request.time;
+    }
+    match /whAdmin/{id} { allow read, write: if owner(); }
+    match /whLog/{id} { allow read, create, delete: if owner(); }
+    match /whGrants/{uid} {
+      allow read, write: if owner();
+      allow get: if self(uid);
+      allow create: if self(uid) && possibleGrant(request.resource.data);
+      allow update: if self(uid) && valid(resource.data,gate())
+        && ((request.resource.data.diff(resource.data).affectedKeys().hasOnly(['last'])
+              && request.resource.data.last == request.time)
+            || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['end'])
+              && request.resource.data.end == 0));
+    }
+    match /whPairs/{code} {
+      allow read, delete: if owner();
+      allow get: if self(resource.data.uid);
+      allow create, update: if visitor() && code.matches('[0-9]{6}')
+        && (resource == null || resource.data.issued + duration.value(3,'m') <= request.time)
+        && request.resource.data.keys().hasOnly(['uid','label','issued','nonce','epoch'])
+        && request.resource.data.uid == request.auth.uid && validLabel(request.resource.data.label)
+        && request.resource.data.nonce.matches('[a-f0-9]{24}')
+        && request.resource.data.issued == request.time && request.resource.data.epoch == gate().epoch;
+    }
+    match /whInvites/{key} {
+      allow read, write: if owner();
+      allow get: if visitor() && resource.data.used == ''
+        && within(resource.data) && resource.data.epoch == gate().epoch;
+      allow update: if visitor() && resource.data.used == ''
+        && resource.data.epoch == gate().epoch && within(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['used'])
+        && request.resource.data.used == request.auth.uid
+        && getAfter(/databases/$(database)/documents/whGrants/$(request.auth.uid)).data.token == key;
+    }
+    match /whPicks/{key} {
+      allow read, write: if owner();
+      allow get: if has('picks') && pass().kind == 'link' && pass().token == key;
+    }
+
+    // Every card and progress entry is a separate projection. Never give a
+    // catalogue-only visitor even a masked read on a private source document.
+    function source(id) { return /databases/$(database)/documents/publicWatchHistory/$(id); }
+    function matchesTitle(t,id,card) {
+      let item = getAfter(source(id)).data.item;
+      return item.type == t && item.id == id && item.title == card.title
+        && card.year == item.get('year','') && card.keys().hasOnly(['title','year']);
+    }
+    match /whShelf/{t}/cards/{id} {
+      allow read, write: if owner();
+      allow read: if media(t) && has(t);
+      allow create, update: if media(t) && has(t) && has('edit')
+        && matchesTitle(t,id,request.resource.data);
+      allow delete: if media(t) && has(t) && has('delete') && !existsAfter(source(id));
+    }
+    match /whShelf/{t}/progress/{id} {
+      allow read, write: if owner();
+      allow read: if media(t) && has(t) && has('history');
+      allow create, update: if media(t) && has(t) && has('edit') && has('history')
+        && (trusted() || (t == 'movie' && request.resource.data.keys().hasOnly(['entries'])
+          && getAfter(source(id)).data.item.type == 'movie'
+          && request.resource.data.entries == [getAfter(source(id)).data.item.movieWatched.at]));
+      allow delete: if media(t) && has(t)
+        && ((has('delete') && !existsAfter(source(id))) || (has('edit') && has('history')
+          && (trusted() || (t == 'movie' && getAfter(source(id)).data.item.movieWatched == null))));
+    }
+    function cardPath(t,id) { return /databases/$(database)/documents/whShelf/$(t)/cards/$(id); }
+    function progressPath(t,id) { return /databases/$(database)/documents/whShelf/$(t)/progress/$(id); }
+    function safeText(i) {
+      return i.title is string && i.title.size() > 0 && i.title.size() <= 200
+        && i.updatedAt is string && i.updatedAt.size() <= 40;
+    }
+    function allowedEdit(i) {
+      return i.type in ['tv','movie','note'] && has(i.type) && has('edit');
+    }
+    function newItem(i) {
+      return i.addedAt is string && i.addedAt.size() <= 40
+        && ((i.type == 'note' && i.id.matches('note-[a-zA-Z0-9_-]+')
+            && i.keys().hasOnly(['id','type','title','text','addedAt','updatedAt']))
+          || (media(i.type) && i.id.matches('manual-[a-zA-Z0-9_-]+')
+            && i.keys().hasOnly(['id','type','title','year','addedAt','updatedAt','seasons','source','status','notes','rating','aliases'])
+            && i.source == 'manual' && i.seasons == {} && i.aliases == []
+            && i.notes == '' && i.rating == '' && i.status == 'watchlist'));
+    }
+    function updateFields(i,old) {
+      let changes = i.diff(old).affectedKeys();
+      return i.type == old.type && i.id == old.id
+        && ((i.type == 'note' && changes.hasOnly(['title','text','textLength','updatedAt']))
+          || (media(i.type) && changes.hasOnly(['title','year','updatedAt']))
+          || (i.type == 'movie' && has('history') && changes.hasOnly(['movieWatched','updatedAt'])
+            && ((i.movieWatched == null && !existsAfter(progressPath('movie',i.id)))
+              || (i.movieWatched.at is string && i.movieWatched.at.size() <= 40
+                && i.movieWatched.keys().hasOnly(['at'])
+                && getAfter(progressPath('movie',i.id)).data.entries == [i.movieWatched.at]))));
+    }
+    function validItem(id,i) {
+      return id.matches('[a-zA-Z0-9_-]{1,200}') && i.id == id && safeText(i)
+        && request.resource.data.keys().hasOnly(['item','deletedAt']) && request.resource.data.deletedAt == null
+        && ((i.type == 'note' && i.text is string && i.text.size() <= 100000)
+          || (media(i.type) && (i.year is int || (i.year is string && i.year.size() <= 16))
+            && getAfter(cardPath(i.type,id)).data.title == i.title
+            && getAfter(cardPath(i.type,id)).data.year == i.year));
+    }
+    match /publicWatchHistory/{id} {
+      allow read, write: if owner();
+      allow read: if (resource.data.item.type == 'note' && has('note'))
+        || (resource.data.item.type in ['tv','movie','note-category','collection'] && trusted());
+      allow create: if visitor() && allowedEdit(request.resource.data.item)
+        && validItem(id,request.resource.data.item) && newItem(request.resource.data.item);
+      allow update: if visitor() && allowedEdit(resource.data.item)
+        && validItem(id,request.resource.data.item)
+        && updateFields(request.resource.data.item,resource.data.item);
+      allow delete: if visitor() && has('delete') && has(resource.data.item.type)
+        && (resource.data.item.type == 'note' || (media(resource.data.item.type)
+          && !existsAfter(cardPath(resource.data.item.type,id))
+          && !existsAfter(progressPath(resource.data.item.type,id))));
+      // Explicitly paired full workspace. Never includes catalogue credentials,
+      // admin documents, owner preferences, or any access-management endpoint.
+      allow create, update: if trusted() && request.resource.data.item.id == id
+        && request.resource.data.item.type in ['tv','movie','note','note-category','collection']
+        && (resource == null || resource.data.item.type == request.resource.data.item.type)
+        && !id.matches('settings-.*');
+      allow delete: if trusted() && resource.data.item.type in ['note-category','collection'];
+    }
+    // Preserve the previous per-user namespace for unrelated private title lists.
+    match /users/{uid}/titles/{id} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+  }
+}
