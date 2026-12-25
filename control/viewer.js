@@ -1,6 +1,6 @@
 import {F,db,pulse,doc,col,get,source,pathFor,$,escape as esc,fmt,left,labels,auth,action,icon,brand,random,notify,message} from './common.js';
 
-// Copy only the open note. The editor may have newer text than the saved record.
+// Each list button reads its own record. Editors read the current draft.
 export function addNoteCopy(header,body,read=()=>body.value){
  const button=document.createElement('button'),feedback=document.createElement('small');
  button.type='button';
@@ -15,6 +15,7 @@ export function addNoteCopy(header,body,read=()=>body.value){
   button.innerHTML=icon('copy',16)+' Copy';
   button.disabled=!read().length;
   feedback.hidden=true;
+  feedback.replaceChildren();
  }
  button.onclick=async()=>{
   const text=read();
@@ -24,30 +25,33 @@ export function addNoteCopy(header,body,read=()=>body.value){
    await navigator.clipboard.writeText(text);
    if(!button.isConnected||read()!==text)return;
    feedback.hidden=true;
+   feedback.replaceChildren();
    button.innerHTML=icon('check',16)+' Copied';
    timeout=setTimeout(()=>{if(button.isConnected)reset()},1800);
   }catch{
    if(!button.isConnected||read()!==text)return;
    reset();
    // Use a native selection so a trailing line break is retained on manual copy.
+   feedback.textContent='Automatic copy unavailable. The note is selected for manual copying.';
+   feedback.hidden=false;
    let field=body;
    if(!(body instanceof HTMLTextAreaElement)){
     field=document.createElement('textarea');
     field.readOnly=true;
-    field.rows=9;
+    field.rows=body?9:3;
     field.setAttribute('aria-label','Note text');
     field.value=text;
-    body.replaceChildren(field);
+    if(body)body.replaceChildren(field);
+    else feedback.append(field);
    }
    field.focus();field.select();
-   feedback.textContent='Automatic copy unavailable. The note is selected for manual copying.';
-   feedback.hidden=false;
   }
  };
  header.append(button);
  header.after(feedback);
- body.addEventListener('input',reset);
+ body?.addEventListener('input',reset);
  reset();
+ return button;
 }
 
 // Every new grant replaces the complete view, including an open editor.
@@ -121,11 +125,19 @@ export async function viewer(p,leave,lose){
   ${i.type==='movie'&&has('edit')&&has('history')?`<button id="watched${n}">${i.entries.length?'Undo watched':'Mark watched'}</button>`:''}
   ${has('delete')?`<button id="remove${n}" class="danger">Delete</button>`:''}</div>`}</article>`).join('')||'<p class="notice">Nothing to show here.</p>';
   shown.forEach((r,i)=>{
-   if($('read'+i))$('read'+i).onclick=()=>{
-    draw('<div class="wide noWrap" id="noteHeader"><h2 class="grow" style="overflow-wrap:anywhere">'+esc(r.title)+'</h2></div><div id="noteBody" tabindex="0" class="text" style="max-height:52svh;overflow:auto;user-select:text"></div>');
-    $('noteBody').textContent=r.text;
-    addNoteCopy($('noteHeader'),$('noteBody'),()=>r.text);
-   };
+   const open=$('read'+i);
+   if(open){
+    const actions=open.parentElement;
+    open.after(addNoteCopy(actions,null,()=>r.text));
+    actions.style.display='grid';
+    actions.style.gridTemplateColumns='repeat(2,minmax(0,1fr))';
+    if(actions.childElementCount===3)actions.lastElementChild.style.gridColumn='1 / -1';
+    open.onclick=()=>{
+     draw('<div class="wide noWrap" id="noteHeader"><h2 class="grow" style="overflow-wrap:anywhere">'+esc(r.title)+'</h2></div><div id="noteBody" tabindex="0" class="text" style="max-height:52svh;overflow:auto;user-select:text"></div>');
+     $('noteBody').textContent=r.text;
+     addNoteCopy($('noteHeader'),$('noteBody'),()=>r.text);
+    };
+   }
    if($('update'+i))$('update'+i).onclick=()=>edit(r);
    if($('remove'+i))$('remove'+i).onclick=()=>remove(r);
    if($('watched'+i))$('watched'+i).onclick=safe(()=>seen(r));

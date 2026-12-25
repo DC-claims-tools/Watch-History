@@ -1,6 +1,6 @@
 import {A,F,auth,db,get,doc,gatePath,stamp,random,visitorLogin,ownerLogin,$,escape as esc,fmt,left,open,usable,grant,device,message,notify,action,icon,brand,qrBox,mirrors,writer} from './common.js';
 import qr from './qrcode.js';
-import {viewer,addNoteCopy} from './viewer.js?v=note-copy-1';
+import {viewer,addNoteCopy} from './viewer.js?v=note-copy-2';
 
 const params=new URLSearchParams(location.search);
 const ticket=new URLSearchParams(location.hash.slice(1)).get('ticket');
