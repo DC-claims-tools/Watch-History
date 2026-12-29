@@ -42,3 +42,13 @@ dialog{padding:20px;border-radius:18px;color:var(--fg);border:1px solid #40545e;
 .note-batch .guestgrid{align-items:stretch}
 .note-batch button:disabled{cursor:default}
 @media(max-width:480px){.note-batch{padding:12px}.note-batch>.wide button{padding-inline:10px}}
+.login-card h1{font-size:clamp(23px,5.6vw,32px);letter-spacing:-.035em}
+.login-card .tile{border-radius:14px}
+.login-card .caption{font-size:14px}
+.pwbox{position:relative;display:block}
+.pwbox input{padding:13px 78px 13px 14px}
+.pwbox button{position:absolute;right:4px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:var(--green);font-size:13px}
+.login-card .primary{min-height:48px;font-size:15px}
+.login-options{border-top:1px solid var(--line);padding-top:15px}
+.login-options summary{color:var(--muted);width:fit-content;margin-inline:auto;padding:4px}
+.login-card [role=alert]{margin:0}

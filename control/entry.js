@@ -1,4 +1,5 @@
-import {A,F,auth,db,get,doc,gatePath,stamp,random,visitorLogin,ownerLogin,$,escape as esc,fmt,left,open,usable,grant,device,message,notify,action,icon,brand,qrBox,mirrors,writer} from './common.js';
+import {A,F,auth,db,get,doc,gatePath,stamp,random,visitorLogin,$,escape as esc,fmt,left,open,usable,grant,device,message,notify,action,icon,brand,qrBox,mirrors,writer} from './common.js';
+import {mountLogin} from './password.js?v=owner-1';
 import qr from './qrcode.js';
 import {viewer,addNoteCopy} from './viewer.js?v=note-copy-all-1';
 
@@ -14,7 +15,7 @@ function page(){
  original=document.createDocumentFragment();
  while(document.body.firstChild)original.appendChild(document.body.firstChild);
  style=document.querySelector('head style');if(style)style.disabled=true;
- css=document.createElement('link');css.rel='stylesheet';css.href=new URL('control/control.css?v=note-copy-all-1',base);document.head.append(css);
+ css=document.createElement('link');css.rel='stylesheet';css.href=new URL('control/control.css?v=owner-1',base);document.head.append(css);
  document.body.innerHTML='<div class="wrap narrow stack big" id="guest"></div><div id="toast" role="status" hidden></div>';
  document.documentElement.classList.remove('gate-loading');
 }
@@ -53,15 +54,20 @@ async function leave(){
 }
 function landing(reason=''){
  page();mode='landing';
- $('guest').innerHTML=`<header>${brand('Library')}</header><section class="intro card stack big"><div class="tile">${icon(open(gate)?'globe':'lock',29)}</div><div class="stack small"><span class="eyebrow">Watch History</span><h1>${open(gate)?'Public access':'Private library'}</h1><p>${open(gate)?'Open the sections shared by the owner.':'Pair this browser from the controller or sign in as the owner.'}</p></div>${reason?'<div class="notice">'+esc(reason)+'</div>':''}
- ${open(gate)?'<button class="primary full" id="join">Open shared library</button>':''}<button class="full ${open(gate)?'':'primary'}" id="pairBtn">${icon('devices')} Pair this browser</button>
- <button class="full" id="ownerBtn">Owner sign-in ${icon('forward',17)}</button></section>
- <div class="wide"><a href="./control/">Open controller</a><small>Temporary browser session</small></div>`;
- bind('pairBtn',requestPair);bind('ownerBtn',owner);bind('join',()=>enterPublic());
+ $('guest').innerHTML=`<header>${brand('Library')}</header>
+ <section class="intro card stack big login-card">
+  <div class="row"><div class="tile">${icon(open(gate)?'globe':'lock',24)}</div><h1>${open(gate)?'Public access':'Private library'}</h1></div>
+  ${reason?'<div class="notice">'+esc(reason)+'</div>':''}
+  ${open(gate)?'<button class="primary full" id="join">Open shared library</button>':''}
+  <div id="loginPanel" class="stack"></div>
+ </section>
+ <div class="wide"><a href="./control/">Open controller</a><small>Temporary session</small></div>`;
+ mountLogin({root:$('loginPanel'),configured:!!gate?.passwordSalt,onOwner:owner,onPair:gate?.schema===1?requestPair:null,onPublic:open(gate)?enterPublic:null});
 }
 async function owner(){
- await ownerLogin();
- try{await get('whAdmin/controller');if(!dead)library('owner')}catch(e){await A.signOut(auth);if(e.code!=='permission-denied')throw e;throw Error('Use the owner’s Google account.')}
+ const user=auth.currentUser;
+ if(!user?.emailVerified||user.isAnonymous||(await get('whAdmin/controller')).data()?.owner!==user.uid)throw Error('Use the verified owner account.');
+ if(!dead)library('owner');
 }
 async function requestPair(){
  if(startRequests)return;startRequests=true;
@@ -141,7 +147,7 @@ async function boot(){
  }
  gate=snapshot.data();
  if(!gate&&!ticket&&!params.has("pair"))return library("legacy");
- if(!gate||gate.schema!==1){landing('The owner needs to finish controller setup before browser pairing is available.');$('pairBtn').disabled=true;return}
+ if(!gate||gate.schema!==1){landing('The owner needs to finish controller setup before browser pairing is available.');return}
  page();
  if(ticket){
   try{await redeem(ticket)}catch{landing('This link has been used, revoked, or expired. Ask the owner for a new link.')}
@@ -154,7 +160,7 @@ async function boot(){
  }else landing();
 }
 addEventListener('offline',()=>{if(session||mode==='waiting')end('offline')});
-addEventListener('pagehide',()=>{if(session||mode==='waiting')wipe()});
+addEventListener('pagehide',()=>{if(session||mode==='waiting'||mode==='landing')wipe()});
 addEventListener('pageshow',e=>{if(e.persisted&&dead)location.reload()});
 document.addEventListener('visibilitychange',()=>{
  if(!session||dead)return;

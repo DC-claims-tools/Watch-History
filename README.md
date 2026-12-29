@@ -2,11 +2,17 @@
 
 [Open Watch History](https://dc-claims-tools.github.io/Watch-History/) · [Cloudflare mirror](https://watchlog-2m0.pages.dev/) · [Open the controller](https://dc-claims-tools.github.io/Watch-History/control/)
 
+## Password access
+
+On either private sign-in screen, select **Set password**, confirm the Google account that owns the library, and choose a unique password of at least 15 characters. From then on, either site and the controller accept just that password. **More options** includes Google sign-in and password reset. Reset applies to this project's Firebase credential, leaving the Google account password alone.
+
+Firebase Authentication checks the password. Firestore enforces the same verified owner UID for both sign-in methods. To avoid publishing an email address, the client uses a random salt, PBKDF2-SHA256 (600,000 iterations), and HKDF to derive separate document lookup and AES-GCM encryption keys. The public gate contains only the salt for this feature. Only an exact document get is allowed for the active encrypted address. Listing is denied. The old record is removed on reset. Always use a strong, unique password. Keep the Google backup available if setup is interrupted or you forget the password.
+
 ## Controller activation
 
 GitHub Pages serves the interface. Only the deployed Firestore rules enforce privacy. A deployment of this repository alone leaves existing Firebase access unchanged. The controller does not claim the library is private while setup is incomplete.
 
-1. Use [Watch History in Firebase](https://console.firebase.google.com/project/watch-history-31e22/overview). Keep the project on Spark for no billing. Enable Google and Anonymous in Authentication. Add `dc-claims-tools.github.io` and any other Watch History hostname you use to Authorized domains.
+1. Use [Watch History in Firebase](https://console.firebase.google.com/project/watch-history-31e22/overview). Keep the project on Spark for no billing. Enable Google, Email/Password and Anonymous in Authentication. Add `dc-claims-tools.github.io` and any other Watch History hostname you use to Authorized domains.
 2. Open the controller in a regular browser and sign in with your verified Google account. Google handles passkeys and other account verification. The controller uses in-memory sign-in only.
 3. Copy the personalized rules from the controller. Keep a copy of the deployed rules and preserve rules for any unrelated collections. Publish the prepared rules under Firestore Database → Rules. Never publish an unfilled template. The template in `firestore.rules` matches `control/watch.rules`. The older owner-only file does not support sharing.
 4. Return to the controller, check activation, and select **Activate private mode**. It verifies access using empty test paths, checks anonymous sign-in and prepares separate title and viewing-date records. Public access starts off. Refresh older tabs. Verify owner access, a signed-out browser and a paired browser before sharing real information.

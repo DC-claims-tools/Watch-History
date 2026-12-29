@@ -5,7 +5,7 @@ service cloud.firestore {
     function owner() {
       return request.auth != null
         && request.auth.uid == 'REPLACE_WITH_YOUR_FIREBASE_UID'
-        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.firebase.sign_in_provider in ['google.com', 'password']
         && request.auth.token.email_verified == true;
     }
     function visitor() {
@@ -48,6 +48,11 @@ service cloud.firestore {
     }
     match /whGate/current {
       allow get: if true;
+      allow write: if owner();
+    }
+    // Exact lookup of an encrypted login address only. No listing or library access.
+    match /whUnlock/{id} {
+      allow get: if id.matches('[0-9a-f]{64}') && resource.data.salt == gate().passwordSalt;
       allow write: if owner();
     }
     // Invalidate other open workspaces without re-reading the library every minute.

@@ -1,4 +1,5 @@
-import {A,F,checkBoundary,auth,db,doc,col,get,gatePath,source,forever,stamp,random,ownerLogin,$,escape as esc,fmt,left,open,usable,labels,summary,blank,grant,event,message,notify,action,icon,brand,copy,qrBox,project,pathFor} from './common.js';
+import {A,F,checkBoundary,auth,db,doc,col,get,gatePath,source,forever,stamp,random,$,escape as esc,fmt,left,open,usable,labels,summary,blank,grant,event,message,notify,action,icon,brand,copy,qrBox,project,pathFor} from './common.js';
+import {mountLogin} from './password.js?v=owner-1';
 import qr from './qrcode.js';
 
 const home=new URL('../',location.href).href, consoleBase='https://console.firebase.google.com/project/watch-history-31e22/';
@@ -22,23 +23,29 @@ addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
 addEventListener('offline',()=>{if(loaded)connection(false)});
 addEventListener('online',()=>{if(loaded)get(gatePath).then(s=>{if(s.exists()){gate=s.data();connection(true);render()}}).catch(()=>connection(false))});
 function setupLinks(){
- return `<div class="stack small"><h3>Connect Watch History</h3><p>Use the Google account that manages <b>watch-history-31e22</b>.</p><p>1. Enable <b>Google</b> and <b>Anonymous</b> in <a href="${consoleBase}authentication/providers" target="_blank" rel="noopener">Sign-in methods</a>.</p><p>2. Add <b>${esc(location.hostname)}</b> under <a href="${consoleBase}authentication/settings" target="_blank" rel="noopener">Authorized domains</a>.</p><p>3. Sign in here to prepare the rules for your account.</p></div>`;
+ return `<div class="stack small"><h3>Connect Watch History</h3><p>Use the Google account that manages <b>watch-history-31e22</b>.</p><p>1. Enable <b>Google</b>, <b>Email/Password</b> and <b>Anonymous</b> in <a href="${consoleBase}authentication/providers" target="_blank" rel="noopener">Sign-in methods</a>.</p><p>2. Add <b>${esc(location.hostname)}</b> under <a href="${consoleBase}authentication/settings" target="_blank" rel="noopener">Authorized domains</a>.</p><p>3. Sign in here to prepare the rules for your account.</p></div>`;
 }
-function login(info=''){
+async function login(){
+ let current;
+ try{current=(await get(gatePath)).data()}catch{}
  $('app').className='wrap narrow stack big';
- $('app').innerHTML=`${brand()}<section class="intro card stack big"><div class="tile">${icon('shield',30)}</div><div class="stack small"><span class="eyebrow">Owner sign-in</span><h1>${code?'Approve a device':'Control who gets in.'}</h1><p>${code?'Sign in to check the device and its pairing code.':'Share a few titles, unlock another browser, or make Watch History private from here.'}</p></div><button class="primary full" id="google">Continue with Google ${icon('forward')}</button><small>Use your Google passkey if prompted. This session clears when you close or reload the page.</small></section>${info?'<div class="notice warn">'+esc(info)+'</div>':''}
- <details class="card" ${info?'open':''}><summary>First-time setup</summary>${setupLinks()}</details><div class="wide"><a href="../">Open Watch History</a><small>Watch History only</small></div>`;
- bind('google',async()=>{try{await ownerLogin();await checkOwner()}catch(e){login(message(e))}});
+ $('app').innerHTML=`${brand()}<section class="intro card stack big login-card">
+  <div class="row"><div class="tile">${icon('shield',24)}</div><h1>${code?'Approve a device':'Access controller'}</h1></div>
+  <div id="loginPanel" class="stack"></div>
+ </section>
+ ${current?'':'<details class="card"><summary>First-time setup</summary>'+setupLinks()+'</details>'}
+ <div class="wide"><a href="../">Open Watch History</a><small>Temporary session</small></div>`;
+ mountLogin({root:$('loginPanel'),configured:!!current?.passwordSalt,onOwner:checkOwner});
 }
 async function checkOwner(){
  const user=auth.currentUser;
- if(!user||user.isAnonymous||!user.emailVerified)throw Error('Sign in with a verified Google account.');
+ if(!user||user.isAnonymous||!user.emailVerified)throw Error('Sign in with the verified owner account.');
  let meta;
  try{meta=await admin()}catch(e){
   if(e.code!=='permission-denied')throw e;
   let active=false;
   try{active=(await get(gatePath)).exists()}catch{}
-  if(active)return login('This Google account does not own the controller.');
+  if(active)throw Error('Use the verified owner account.');
   return install(user);
  }
  await checkBoundary();
@@ -56,7 +63,7 @@ async function install(user){
  const filled=rules.replace('REPLACE_WITH_YOUR_FIREBASE_UID',user.uid);
  $('app').innerHTML=`<div class="wide">${brand()}<button id="exit">Sign out</button></div>
  <section class="card stack"><span class="eyebrow">One-time setup</span><h2>Protect your library</h2><p>Owner account <b>${esc(user.email)}</b></p><div class="notice warn">Access controls are inactive. Privacy is unverified until the database accepts the rules.</div>
- <p>These rules are linked to this Google account. They keep Watch History records in place and preserve the existing private title lists.</p>
+ <p>These rules are linked to this verified owner account. They keep Watch History records in place and preserve the existing private title lists.</p>
  <button id="copyRules" class="primary">${icon('copy')} Copy my Firebase rules</button>
  <p>Open <a href="${consoleBase}firestore/databases/-default-/security/rules" target="_blank" rel="noopener">Firestore Rules</a> for Watch History. Keep a copy of your current rules. If this project has other collections, retain their rules. Publish the prepared rules, then return here.</p>
  <details><summary>Review prepared rules</summary><textarea id="rules" rows="9" readonly></textarea></details>
