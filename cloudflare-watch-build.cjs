@@ -9,7 +9,7 @@ const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.webmanifes
 const files = new Set(['watch-app-v31.js', 'index.html', 'manifest.webmanifest', 'sw.js', 'icon-192.png', 'icon-512.png']);
 for (const match of html.matchAll(/<(?:script|link|img)\b[^>]*\b(?:src|href)\s*=\s*["']([^"']+)["']/gi)) {
   const url = match[1];
-  if (url === './control/entry.js') continue;
+  if (url.split(/[?#]/)[0] === './control/entry.js') continue;
   if (/^(?:https?:|data:|\/\/|#)/i.test(url)) continue;
   const file = url.split(/[?#]/)[0].replace(/^\.\//, '');
   if (!/^[A-Za-z0-9_-]+\.(?:js|css|png|jpg|jpeg|webp|svg|ico|webmanifest)$/i.test(file)) throw new Error('Unexpected local asset: ' + file);
