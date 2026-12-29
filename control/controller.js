@@ -1,5 +1,5 @@
 import {A,F,checkBoundary,auth,db,doc,col,get,gatePath,source,forever,stamp,random,$,escape as esc,fmt,left,open,usable,labels,summary,blank,grant,event,message,notify,action,icon,brand,copy,qrBox,project,pathFor} from './common.js';
-import {mountLogin} from './password.js?v=owner-1';
+import {mountLogin} from './password.js?v=pin-1';
 import qr from './qrcode.js';
 
 const home=new URL('../',location.href).href, consoleBase='https://console.firebase.google.com/project/watch-history-31e22/';
@@ -35,7 +35,7 @@ async function login(){
  </section>
  ${current?'':'<details class="card"><summary>First-time setup</summary>'+setupLinks()+'</details>'}
  <div class="wide"><a href="../">Open Watch History</a><small>Temporary session</small></div>`;
- mountLogin({root:$('loginPanel'),configured:!!current?.passwordSalt,onOwner:checkOwner});
+ mountLogin({root:$('loginPanel'),salt:current?.passwordSalt,onOwner:checkOwner});
 }
 async function checkOwner(){
  const user=auth.currentUser;

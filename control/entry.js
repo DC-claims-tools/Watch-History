@@ -1,5 +1,5 @@
 import {A,F,auth,db,get,doc,gatePath,stamp,random,visitorLogin,$,escape as esc,fmt,left,open,usable,grant,device,message,notify,action,icon,brand,qrBox,mirrors,writer} from './common.js';
-import {mountLogin} from './password.js?v=owner-1';
+import {mountLogin} from './password.js?v=pin-1';
 import qr from './qrcode.js';
 import {viewer,addNoteCopy} from './viewer.js?v=note-copy-all-1';
 
@@ -15,7 +15,7 @@ function page(){
  original=document.createDocumentFragment();
  while(document.body.firstChild)original.appendChild(document.body.firstChild);
  style=document.querySelector('head style');if(style)style.disabled=true;
- css=document.createElement('link');css.rel='stylesheet';css.href=new URL('control/control.css?v=owner-1',base);document.head.append(css);
+ css=document.createElement('link');css.rel='stylesheet';css.href=new URL('control/control.css?v=pin-1',base);document.head.append(css);
  document.body.innerHTML='<div class="wrap narrow stack big" id="guest"></div><div id="toast" role="status" hidden></div>';
  document.documentElement.classList.remove('gate-loading');
 }
@@ -62,7 +62,7 @@ function landing(reason=''){
   <div id="loginPanel" class="stack"></div>
  </section>
  <div class="wide"><a href="./control/">Open controller</a><small>Temporary session</small></div>`;
- mountLogin({root:$('loginPanel'),configured:!!gate?.passwordSalt,onOwner:owner,onPair:gate?.schema===1?requestPair:null,onPublic:open(gate)?enterPublic:null});
+ mountLogin({root:$('loginPanel'),salt:gate?.passwordSalt,onOwner:owner,onPair:gate?.schema===1?requestPair:null,onPublic:open(gate)?enterPublic:null});
 }
 async function owner(){
  const user=auth.currentUser;

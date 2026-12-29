@@ -4,12 +4,14 @@ const enc=new TextEncoder(), context=enc.encode('Watch History / owner login / v
 const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
 const address=id=>'whUnlock/'+id;
 const metadata='whAdmin/password';
-const denied=()=>Error('Couldn’t unlock. Check your password and try again.');
+const pinMode=salt=>typeof salt==='string'&&salt.startsWith('pin1-');
+const validPIN=value=>/^[0-9]{6}$/.test(value);
+const denied=()=>Error('Couldn’t unlock. Try again.');
 
 // The public gate contains only the random salt. Use separate keys for the
 // exact document address and the sealed email. Neither is a Firebase session.
 async function lookupKeys(password,salt){
- if(!crypto.subtle)throw Error('Open Watch History over HTTPS to use a password.');
+ if(!crypto.subtle)throw Error('Open Watch History over HTTPS to unlock.');
  const subtle=crypto.subtle;
  const material=await subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveBits']);
  const root=await subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',iterations:600000,salt:enc.encode(salt)},material,256);
@@ -19,7 +21,14 @@ async function lookupKeys(password,salt){
  const key=await subtle.importKey('raw',keys.subarray(32),'AES-GCM',false,['encrypt','decrypt']);
  keys.fill(0);
  new Uint8Array(root).fill(0);
- return {id,key};
+ // The PIN is never used as the Firebase password. The random IV is only
+ // available with the matching login record. Keep the prior password format readable.
+ async function credential(iv){
+  if(!pinMode(salt))return password;
+  const bits=await subtle.deriveBits({name:'HKDF',hash:'SHA-256',salt:iv,info:enc.encode('Watch History / Firebase sign-in / v1')},source,256);
+  return hex(new Uint8Array(bits))+'!Aa1';
+ }
+ return {id,key,credential};
 }
 async function verifyOwner(user){
  if(!user?.emailVerified||!user.email||user.isAnonymous||user.uid!==auth.currentUser?.uid)throw denied();
@@ -29,8 +38,9 @@ async function verifyOwner(user){
 }
 async function unlock(password){
  const salt=(await get(gatePath)).data()?.passwordSalt;
- if(!salt)throw Error('Set your password first. Reload to start setup.');
- const {id,key}=await lookupKeys(password,salt);
+ if(!salt)throw Error('Reload to set your PIN.');
+ if(pinMode(salt)&&!validPIN(password))throw Error('Enter exactly six digits.');
+ const {id,key,credential}=await lookupKeys(password,salt);
  const record=(await get(address(id))).data();
  if(!record||record.salt!==salt)throw denied();
  let email;
@@ -39,21 +49,23 @@ async function unlock(password){
   email=new TextDecoder().decode(plain);
  }catch{throw denied()}
  // Only the Firebase password sign-in and the server's owner check grant access.
- const credential=await A.signInWithEmailAndPassword(auth,email,password);
- await verifyOwner(credential.user);
+ const result=await A.signInWithEmailAndPassword(auth,email,await credential(record.iv.toUint8Array()));
+ await verifyOwner(result.user);
 }
-async function setPassword(user,password){
- const salt=random(16);
- const {id,key}=await lookupKeys(password,salt);
+async function setPin(user,password){
+ if(!validPIN(password))throw Error('Enter exactly six digits.');
+ const salt='pin1-'+random(16);
+ const {id,key,credential}=await lookupKeys(password,salt);
  const iv=crypto.getRandomValues(new Uint8Array(12));
  const box=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:context},key,enc.encode(user.email));
  const previous=(await get(metadata)).data()?.id;
  if(auth.currentUser?.uid!==user.uid)throw denied();
- await A.updatePassword(user,password);
+ const secret=await credential(iv);
+ await A.updatePassword(user,secret);
  try{
-  const credential=await A.signInWithEmailAndPassword(auth,user.email,password);
-  if(credential.user.uid!==user.uid)throw denied();
-  await verifyOwner(credential.user);
+  const result=await A.signInWithEmailAndPassword(auth,user.email,secret);
+  if(result.user.uid!==user.uid)throw denied();
+  await verifyOwner(result.user);
   const batch=F.writeBatch(db);
   if(previous&&previous!==id&&/^[0-9a-f]{64}$/.test(previous))batch.delete(doc(address(previous)));
   batch.set(doc(address(id)),{salt,iv:F.Bytes.fromUint8Array(iv),box:F.Bytes.fromUint8Array(new Uint8Array(box))});
@@ -61,39 +73,39 @@ async function setPassword(user,password){
   batch.set(doc(metadata),{id});
   await batch.commit();
  }catch{
-  throw Error('Your Firebase password changed, but setup did not finish. Use Google to set it again.');
+  throw Error('Setup was interrupted. Use Google to set your PIN again.');
  }
 }
 
 function formError(e,setting){
  if(e?.code==='auth/too-many-requests')return 'Too many attempts. Wait a few minutes and try again.';
  if(e?.code==='auth/requires-recent-login')return 'Use Google again to confirm the change.';
- if(['auth/weak-password','auth/password-does-not-meet-requirements'].includes(e?.code))return 'Choose a longer, stronger password.';
- if(e?.code==='permission-denied'||/^auth\/(invalid-|user-|wrong-password)/.test(e?.code))return setting?'Only the verified library owner can set the password.':denied().message;
+ if(['auth/weak-password','auth/password-does-not-meet-requirements'].includes(e?.code))return 'Couldn’t set the PIN. Use Google and retry setup.';
+ if(e?.code==='permission-denied'||/^auth\/(invalid-|user-|wrong-password)/.test(e?.code))return setting?'Only the verified library owner can set the PIN.':denied().message;
  if(e?.code&&!['unavailable','resource-exhausted','auth/network-request-failed','auth/popup-closed-by-user','auth/popup-blocked','auth/cancelled-popup-request','auth/operation-not-allowed'].includes(e.code))return 'Sign-in is unavailable. Please try again.';
  return message(e);
 }
-const inputBox=creating=>`
+const inputBox=(creating,pin)=>`
  <form id="unlockForm" class="stack" method="post">
   <div class="stack small">
-   <label class="caption" for="libraryPassword">${creating?'New password':'Password'}</label>
+   <label class="caption" for="libraryPassword">${creating?'Choose a six-digit PIN':pin?'Six-digit PIN':'Password'}</label>
    <span class="pwbox">
-    <input id="libraryPassword" name="password" type="password" autocomplete="${creating?'new-password':'current-password'}" required ${creating?'minlength="15" aria-describedby="pwHint"':''} maxlength="256" autocapitalize="none" spellcheck="false" enterkeyhint="go">
+    <input id="libraryPassword" name="password" type="password" autocomplete="${creating?'new-password':'current-password'}" required ${pin?'inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" title="Enter exactly six digits"':'maxlength="256"'} autocapitalize="none" spellcheck="false" enterkeyhint="go">
     <button id="showPassword" type="button" aria-controls="libraryPassword">Show</button>
    </span>
   </div>
-  ${creating?'<small id="pwHint">Use at least 15 characters. Try a few unrelated words.</small>':''}
-  <button type="submit" class="primary full" id="pwSubmit">${creating?'Save password':'Unlock'} ${icon('forward',17)}</button>
+  <button type="submit" class="primary full" id="pwSubmit">${creating?'Save PIN':'Unlock'} ${icon('forward',17)}</button>
  </form>`;
 
 // Both entry points use one form. Nothing is written to browser storage.
-export function mountLogin({root,configured,onOwner,onPair,onPublic}){
+export function mountLogin({root,salt,onOwner,onPair,onPublic}){
+ const configured=!!salt,pin=pinMode(salt);
  let setupUser=null,busy=false,expiry;
  function draw(){
   const creating=!!setupUser;
-  const setupButton='<button class="full '+(configured?'':'primary')+'" id="makePassword">'+(configured?'Reset password with Google':'Set password')+'</button>';
+  const setupButton='<button class="full '+(configured?'':'primary')+'" id="makePassword">'+(configured?(pin?'Reset PIN with Google':'Switch to PIN'):'Set PIN')+'</button>';
   root.innerHTML=`
-   ${creating||configured?inputBox(creating):'<p>Confirm your account with Google once. After that, just enter your password.</p>'+setupButton}
+   ${creating||configured?inputBox(creating,creating||pin):'<p>Confirm your account with Google once. After that, enter your six-digit PIN.</p>'+setupButton}
    <p id="loginAlert" role="alert" class="notice warn" hidden></p>
    ${creating?'<button id="cancelPassword" class="ghost full">Cancel</button>':`
     <details class="login-options">
@@ -115,13 +127,13 @@ export function mountLogin({root,configured,onOwner,onPair,onPublic}){
    $('unlockForm').onsubmit=e=>{
     e.preventDefault();
     if(busy)return;
-    if(creating&&Array.from(input.value.trim()).length<15){
-     showError('Use at least 15 characters without counting spaces at the ends.');return;
+    if((creating||pin)&&!validPIN(input.value)){
+     showError('Enter exactly six digits.');return;
     }
     run(async()=>{
      const password=input.value;
      input.value='';
-     if(creating)await setPassword(setupUser,password);
+     if(creating)await setPin(setupUser,password);
      else await unlock(password);
      await onOwner();
     },creating);

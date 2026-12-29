@@ -2,11 +2,11 @@
 
 [Open Watch History](https://dc-claims-tools.github.io/Watch-History/) · [Cloudflare mirror](https://watchlog-2m0.pages.dev/) · [Open the controller](https://dc-claims-tools.github.io/Watch-History/control/)
 
-## Password access
+## PIN access
 
-On either private sign-in screen, select **Set password**, confirm the Google account that owns the library, and choose a unique password of at least 15 characters. From then on, either site and the controller accept just that password. **More options** includes Google sign-in and password reset. Reset applies to this project's Firebase credential, leaving the Google account password alone.
+Select **Set PIN**, confirm the owner account with Google once, and choose six digits. Leading zeros work. Both site addresses and the controller use the same PIN. A previous password still works until you select **More options** and **Switch to PIN**. To replace a PIN, use **More options** and **Reset PIN with Google**. Choose a unique PIN you do not use elsewhere. Six digits are easier to guess than a long password.
 
-Firebase Authentication checks the password. Firestore enforces the same verified owner UID for both sign-in methods. To avoid publishing an email address, the client uses a random salt, PBKDF2-SHA256 (600,000 iterations), and HKDF to derive separate document lookup and AES-GCM encryption keys. The public gate contains only the salt for this feature. Only an exact document get is allowed for the active encrypted address. Listing is denied. The old record is removed on reset. Always use a strong, unique password. Keep the Google backup available if setup is interrupted or you forget the password.
+The app uses PBKDF2-SHA256 (600,000 iterations) and HKDF with separate purposes for the encrypted address lookup, AES-GCM key, and Firebase credential. The PIN itself stays in the form and temporary memory. Firebase Authentication checks the derived credential, and Firestore still requires the verified owner UID. A reset rotates the salt, credential and encrypted lookup. Google sign-in remains available for recovery.
 
 ## Controller activation
 
