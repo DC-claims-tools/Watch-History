@@ -3,7 +3,7 @@
 const titlePanel=(()=>{
  let state=null;
  const paths={
-  left:'M15 5l-7 7 7 7',right:'M9 5l7 7-7 7',down:'M5 9l7 7 7-7',close:'M6 6l12 12M6 18L18 6',
+  plus:'M12 5v14M5 12h14',left:'M15 5l-7 7 7 7',right:'M9 5l7 7-7 7',down:'M5 9l7 7 7-7',close:'M6 6l12 12M6 18L18 6',
   pin:'M6 3h12l-2 2v5l3 4v1H5v-1l3-4V5L6 3M12 15v7',
   list:'M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1',
   info:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v5M12 7h.01',
@@ -274,38 +274,312 @@ const titlePanel=(()=>{
     ${crew.length?'<h3 class="tp-section">Key crew</h3>'+facts(crew.map(c=>[c.role,c.name])):''}
     ${s.failed&&!people?btn('retry','Retry'):''}</div>`;
  }
+ // Cast roles can come from more than one catalogue. Keep provider IDs on
+ // each entry so an actor, a show and a film with the same ID stay distinct.
+ const actorKey=c=>c.source+':'+(c.id||c.name);
+ const creditNorm=x=>String(x||'').normalize('NFKD').toLowerCase().replace(/\p{M}/gu,'').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+ const activeActor=()=>state?.sub?.type==='actor'?state.actors.get(actorKey(state.cast[state.sub.key])):null;
+ const creditSize=10;
+ const titleType=x=>x.type==='movie'?'Movie':'Series';
+ const apiSignal=s=>typeof AbortSignal.any==='function'&&typeof AbortSignal.timeout==='function'?AbortSignal.any([s.controller.signal,AbortSignal.timeout(10000)]):s.controller.signal;
  function actorPage(){
-  const s=state,c=s.cast[s.sub.key],p=s.actors.get(c.id)||{},person=p.person||c.person||{};
-  const born=person.birthday||person.birthDay;
-  const profile=link(person.url||(c.source==='tmdb'?'https://www.themoviedb.org/person/'+Number(c.id):''),'Full profile');
-  return `<div class="tp-pad">
-    <div class="tp-profile">${portrait(c.image,c.name)}<div><h2>${esc(c.name)}</h2><p class="tp-role">${esc(c.role?'Plays '+c.role:'')}</p>
-     ${facts([['Born',date(born)],['From',person.place_of_birth||person.country?.name],['Died',date(person.deathday)],['Known for',person.known_for_department]])}${profile}</div>
-     ${c.characterImage?'<div class="tp-character">'+portrait(c.characterImage,c.role)+'<small>'+esc(c.role)+'</small></div>':''}
+  const s=state,c=s.cast[s.sub.key],p=activeActor(),person=p?.person||c.person||{};
+  const profile=link(person.url||(p?.tmId?'https://www.themoviedb.org/person/'+p.tmId:''),'Full profile');
+  return `<div class="tp-filmography">
+   <div class="tp-profile">${portrait(c.image||tmImage(person.profile_path),c.name)}
+    <div><h2>${esc(c.name)}</h2><p class="tp-role">${esc(c.role?'Plays '+c.role:'')}</p>
+     ${facts([['Born',date(person.birthday||person.birthDay)],['From',person.place_of_birth||person.country?.name],['Died',date(person.deathday)]])}
+     <div class="tp-profile-links">${profile}${person.biography?btn('bio','Biography','class="tp-link" aria-expanded="false"'):''}</div>
     </div>
-    ${person.biography?'<p class="tp-summary">'+esc(person.biography)+'</p>':''}
-    <h3 class="tp-section">Other roles</h3>
-    ${p.credits?.length?'<div class="tp-credits">'+p.credits.map(x=>`<div>${portrait(x.image,x.title)}<span><strong>${esc(x.title)}</strong><small>${join([x.year,x.role])}</small></span></div>`).join('')+'</div>':
-      '<p class="tp-muted">'+(!p.done&&c.id?'Loading credits…':'No other roles listed.')+'</p>'}
+    ${c.characterImage?'<div class="tp-character">'+portrait(c.characterImage,c.role)+'<small>'+esc(c.role)+'</small></div>':''}
+   </div>
+   ${person.biography?'<p id="tpBio" class="tp-summary" hidden>'+esc(person.biography)+'</p>':''}
+   <div class="tp-film-head"><h3>Filmography</h3>${p?.done?'<small>'+p.credits.length+' other '+(p.credits.length===1?'title':'titles')+'</small>':''}</div>
+   ${!p?.done?'<p class="tp-muted" role="status">Finding movies and shows…</p>':creditControls(p)}
   </div>`;
  }
- async function actorInfo(s,c){
-  if(!c.id||s.actors.has(c.id))return;
-  const signal=s.controller.signal,p={};s.actors.set(c.id,p);
-  try{
-   if(c.source==='maze'){
-    const data=await getJSON('https://api.tvmaze.com/people/'+Number(c.id)+'/castcredits?embed[]=show&embed[]=character',{signal});
-    p.credits=data.map(r=>{const d=r._embedded?.show;return {title:d?.name,year:d?.premiered?.slice(0,4),image:d?.image?.medium,role:r._embedded?.character?.name}});
-   }else{
-    const d=await tmdbRequestWithKey(movieCredential(),'/person/'+Number(c.id)+'?append_to_response=combined_credits',signal);
-    p.person=d;
-    p.credits=(d.combined_credits?.cast||[]).map(x=>({title:x.title||x.name,year:(x.first_air_date||x.release_date)?.slice(0,4),image:tmImage(x.poster_path),role:x.character}));
+ function creditControls(p){
+  const count=k=>k==='all'?p.credits.length:p.credits.filter(x=>x.type===k).length;
+  return `<div class="tp-credit-tools">
+   <div class="tp-types" role="group" aria-label="Filter filmography">
+    ${[['all','All'],['movie','Movies'],['tv','Shows']].map(([k,label])=>btn('credit-type',label+' <span>'+count(k)+'</span>',`data-kind="${k}" aria-pressed="${p.kind===k}"`)).join('')}
+   </div>
+   <label>${icon('search',15)}<input type="search" id="tpCreditSearch" placeholder="Title or role" aria-label="Search filmography by title or role" value="${esc(p.query)}"></label>
+  </div>
+  ${p.notice?'<div class="tp-credit-notice"><small>'+esc(p.notice)+'</small>'+btn('retry-credits','Retry','class="tp-link"')+'</div>':''}
+  <div id="tpCreditRows">${creditRows(p)}</div>`;
+ }
+ function matchesCredit(x,t){
+  if(t.type!==x.type)return false;
+  if(x.mazeId&&(t.id==='maze-'+x.mazeId||t.source==='maze'&&+t.externalId===x.mazeId))return true;
+  if(x.tmId&&t.id==='tmdb-'+x.type+'-'+x.tmId)return true;
+  const tmId=t.source==='tmdb'?t.externalId:t.tmdbId;
+  if(x.tmId&&tmId)return x.tmId===+tmId;
+  if(x.mazeId&&t.source==='maze'&&t.externalId)return false;
+  if(x.year&&t.year&&String(t.year)!==x.year)return false;
+  const names=[x.title,x.original].filter(Boolean).map(creditNorm).filter(Boolean);
+  return [t.title,...(Array.isArray(t.aliases)?t.aliases:[])].some(n=>names.includes(creditNorm(n)));
+ }
+ function creditStatus(x){
+  const t=Object.values(db.items).find(t=>matchesCredit(x,t)&&!disposableImportedTitle(t));
+  if(t&&!t.trashedAt){
+   const i=info(t);
+   return i.done?'Watched':i.started?'In library':i.status==='Watchlist'?'In watchlist':i.status;
+  }
+  if(t?.trashedAt||(x.mazeId&&db.deleted['maze-'+x.mazeId])||(x.tmId&&db.deleted['tmdb-'+x.type+'-'+x.tmId]))return 'Removed';
+  return '';
+ }
+ function creditButton(x,k){
+  const status=creditStatus(x);
+  const label=status||(x.busy?'Adding…':x.error?'Try again':'Add to watchlist');
+  const text=label==='Add to watchlist'?'Add<span class="tp-long-label"> to watchlist</span>':esc(label);
+  return btn('add-credit',`${icon(status==='Removed'?'close':status?'check':'plus',15)}<span>${text}</span>`,
+   `class="tp-add-credit" data-credit="${k}" aria-label="${esc(label+' · '+x.title)}" title="${esc(label)}" ${status?'data-saved="true" disabled':x.busy?'disabled':''}`);
+ }
+ function creditRows(p){
+  const q=creditNorm(p.query);
+  const list=p.credits.filter(x=>(p.kind==='all'||x.type===p.kind)&&(!q||x.search.includes(q)));
+  const pages=Math.max(1,Math.ceil(list.length/creditSize));
+  p.page=Math.min(pages-1,Math.max(0,p.page));
+  const first=p.page*creditSize,visible=list.slice(first,first+creditSize);
+  if(!visible.length)return '<p class="tp-muted" role="status">'+(p.credits.length?'No matching titles. Try a different filter.':'No other credits available.')+'</p>';
+  return `<div class="tp-credits">${visible.map(x=>`<div class="tp-credit" data-index="${x.index}">
+    ${portrait(x.poster,x.title)}
+    <div class="tp-credit-body"><strong>${esc(x.title)}</strong><small>${join([titleType(x),x.year,x.roles.join(' / ')])}</small></div>
+    ${creditButton(x,x.index)}
+    ${x.error?'<small class="tp-credit-error" role="alert">'+esc(x.error)+'</small>':''}
+   </div>`).join('')}</div>
+   ${pages>1?`<div class="tp-pager">
+    ${round('credits-prev','Previous page','left',p.page===0?'disabled':'')}
+    <select id="tpCreditPage" aria-label="Filmography page">${Array.from({length:pages},(_,n)=>`<option value="${n}" ${p.page===n?'selected':''}>Page ${n+1} of ${pages}</option>`).join('')}</select>
+    ${round('credits-next','Next page','right',p.page+1===pages?'disabled':'')}</div>`:''}
+   <small class="tp-credit-source">${esc(p.sources.join(' · '))}</small>`;
+ }
+ function refreshCredits(p){
+  if(activeActor()!==p||!$('tpCreditRows'))return;
+  $('tpCreditRows').innerHTML=creditRows(p);
+  for(const b of document.querySelectorAll('.tp-types button'))b.setAttribute('aria-pressed',String(b.dataset.kind===p.kind));
+  const root=scroller(),controls=root.querySelector('.tp-credit-tools');
+  root.scrollTop=0;
+  const top=controls.getBoundingClientRect().top-root.getBoundingClientRect().top;
+  if(top>0)root.scrollTop=top;
+ }
+ function redrawActor(s,p){
+  if(!live(s)||activeActor()!==p)return;
+  const top=scroller().scrollTop;
+  scroller().innerHTML=actorPage();
+  scroller().scrollTop=top;
+ }
+ function mergeCredits(s,items){
+  const merged=[],byId=new Map(),byName=new Map();
+  for(const x of items){
+   if(!x.title||(!x.tmId&&!x.mazeId))continue;
+   x.year=String(x.year||'');
+   const named=x.type+':'+creditNorm(x.title);
+   const key=x.type+':'+(x.mazeId?'maze'+x.mazeId:'tmdb'+x.tmId);
+   if(matchesCredit(x,s.original)||x.type==='tv'&&x.tmId&&x.tmId===+s.tmId)continue;
+   let old=byId.get(key);
+   if(!old&&creditNorm(x.title)){
+    const candidates=(byName.get(named)||[]).filter(y=>(!x.year||!y.year||x.year===y.year)&&(!x.tmId||!y.tmId||x.tmId===y.tmId)&&(!x.mazeId||!y.mazeId||x.mazeId===y.mazeId));
+    if(candidates.length===1)old=candidates[0];
    }
-   p.credits=p.credits.filter(x=>x.title&&x.title!==s.original.title).sort((a,b)=>(b.year||0)-(a.year||0)).slice(0,20);
-  }catch{p.credits=[]}
-  p.done=true;
-  if(live(s)&&s.sub?.type==='actor'&&s.cast[s.sub.key]===c){
-   const top=scroller().scrollTop;scroller().innerHTML=actorPage();scroller().scrollTop=top;
+   if(!old){
+    old={...x,roles:[]};merged.push(old);
+    if(!byName.has(named))byName.set(named,[]);
+    byName.get(named).push(old);
+   }else{
+    for(const field of ['mazeId','tmId','year','original','poster','date','imdb','show','overview'])old[field]||=x[field];
+   }
+   if(x.role&&!old.roles.includes(x.role))old.roles.push(x.role);
+   byId.set(key,old);
+  }
+  return merged.sort((a,b)=>(+b.year||0)-(+a.year||0)||a.title.localeCompare(b.title)).map((x,index)=>({...x,index,search:creditNorm([x.title,x.original,x.year,...x.roles].join(' '))}));
+ }
+ function mazeCredits(rows,guest){
+  return rows.map(row=>{
+   const show=row._embedded?.show,ref=row._embedded?.episode?._links?.show||row._links?.show;
+   return {type:'tv',title:show?.name||ref?.name,mazeId:Number(show?.id||ref?.href?.match(/\/shows\/(\d+)/)?.[1]),
+    year:show?.premiered?.slice(0,4),poster:show?.image?.medium,show,imdb:show?.externals?.imdb,
+    role:row._embedded?.character?.name||row._links?.character?.name||(guest?'Guest appearance':'')};
+  });
+ }
+ async function tmActor(s,c,key,signal){
+  const tm=path=>tmdbRequestWithKey(key,path,signal);
+  let id=c.source==='tmdb'?c.id:null;
+  if(!id){
+   // Resolve identity within this show's cast before considering a name search.
+   await s.castLink;
+   const named=x=>creditNorm(x.name)===creditNorm(c.name)||creditNorm(x.original_name)===creditNorm(c.name);
+   const matches=(s.people||[]).filter(named);
+   const exact=matches.filter(x=>(x.roles||[x]).some(r=>creditNorm(r.character)===creditNorm(c.role)));
+   id=exact.length===1?exact[0].id:matches.length===1?matches[0].id:null;
+   if(!id){
+    const results=await tm('/search/person?query='+encodeURIComponent(c.name));
+    const people=(results.results||[]).filter(named);
+    const linked=people.filter(x=>x.known_for?.some(y=>y.media_type==='tv'&&+y.id===+s.tmId));
+    if(linked.length===1)id=linked[0].id;
+    else if(c.person?.birthday&&people.length===1){
+     const candidate=await tm('/person/'+Number(people[0].id));
+     if(candidate.birthday===c.person.birthday)id=candidate.id;
+    }
+   }
+  }
+  if(!id)throw Error('Actor match unavailable');
+  const person=await tm('/person/'+Number(id)+'?append_to_response=combined_credits');
+  if(c.person?.birthday&&person.birthday&&person.birthday!==c.person.birthday)throw Error('Different actor');
+  if(!Array.isArray(person.combined_credits?.cast))throw Error('No credits response');
+  const entries=person.combined_credits.cast.filter(x=>['movie','tv'].includes(x.media_type)).map(x=>{
+   const date=x.release_date||x.first_air_date;
+   return {type:x.media_type,title:x.title||x.name,original:x.original_title||x.original_name,tmId:+x.id,
+    date,year:date?.slice(0,4),poster:tmImage(x.poster_path,'w342'),role:x.character,overview:x.overview};
+  });
+  return {entries,person,id};
+ }
+ // If the movie catalogue is unavailable, match public actor data on both
+ // exact name and birth date. Never send a watchlist or credentials to Wikidata.
+ async function publicCredits(c,signal){
+  const born=c.person?.birthday;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(born||'')||!c.name)throw Error('No birth date');
+  const query=`SELECT ?actor ?work ?title ?movie ?series ?imdb (MIN(YEAR(?date)) AS ?year) WHERE {
+ ?actor rdfs:label ${JSON.stringify(c.name)}@en; wdt:P31 wd:Q5; wdt:P569 "${born}T00:00:00Z"^^xsd:dateTime .
+ ?work wdt:P161 ?actor; rdfs:label ?title . FILTER(LANG(?title)="en")
+ OPTIONAL { ?work wdt:P4947 ?movie. }
+ OPTIONAL { ?work wdt:P4983 ?series. }
+ FILTER(BOUND(?movie)||BOUND(?series))
+ OPTIONAL { ?work wdt:P345 ?imdb. }
+ OPTIONAL { ?work wdt:P577 ?date. }
+} GROUP BY ?actor ?work ?title ?movie ?series ?imdb`;
+  const data=await getJSON('https://query.wikidata.org/sparql?'+new URLSearchParams({query,format:'json'}),{credentials:'omit',referrerPolicy:'no-referrer',signal});
+  const rows=data.results.bindings;
+  if(new Set(rows.map(x=>x.actor.value)).size!==1)throw Error('No unique match');
+  return rows.map(x=>({type:x.movie?'movie':'tv',tmId:Number(x.movie?.value||x.series?.value),title:x.title.value,year:x.year?.value,imdb:x.imdb?.value}));
+ }
+ async function actorInfo(s,c,retry=false){
+  const key=actorKey(c);
+  if(s.actors.has(key)&&!retry)return;
+  const p={credits:[],sources:[],query:'',kind:'all',page:0};
+  s.actors.set(key,p);
+  if(retry)redrawActor(s,p);
+  const maze=c.source==='maze'&&c.id;
+  const fromMaze=path=>getJSON('https://api.tvmaze.com/people/'+Number(c.id)+'/'+path+'?embed[]=show&embed[]=character',{signal:apiSignal(s)});
+  const combined=async()=>{
+   const token=movieCredential();
+   if(token)try{return await tmActor(s,c,token,apiSignal(s))}catch{if(!live(s))return null}
+   return {entries:await publicCredits(c,apiSignal(s)),fallback:true};
+  };
+  const [regular,guests,credits]=await Promise.allSettled([
+   maze?fromMaze('castcredits'):[],
+   maze?getJSON('https://api.tvmaze.com/people/'+Number(c.id)+'/guestcastcredits?embed[]=episode&embed[]=character',{signal:apiSignal(s)}):[],
+   combined()
+  ]);
+  if(!live(s)||s.actors.get(key)!==p)return;
+  const entries=[];
+  if(maze){
+   if(Array.isArray(regular.value))entries.push(...mazeCredits(regular.value,false));
+   if(Array.isArray(guests.value))entries.push(...mazeCredits(guests.value,true));
+   if(regular.value||guests.value)p.sources.push('TVmaze');
+  }
+  if(credits.value){
+   p.person=credits.value.person;p.tmId=credits.value.id;
+   entries.push(...credits.value.entries);
+   p.sources.push(credits.value.fallback?'Wikidata':'TMDB');
+  }
+  if(!credits.value)p.notice='Some film and TV credits are unavailable.';
+  else if([regular,guests].some(x=>x.status==='rejected'))p.notice='Some TV credits are unavailable.';
+  p.credits=mergeCredits(s,entries);p.done=true;
+  redrawActor(s,p);
+ }
+
+ // A credit can be saved without leaving the profile or replacing another
+ // viewing record. Resolve TV titles to the library's episode catalogue first.
+ async function showForCredit(x,s){
+  const key=movieCredential();
+  const maze=path=>getJSON('https://api.tvmaze.com/'+path,{signal:apiSignal(s)});
+  const tm=path=>tmdbRequestWithKey(key,'/tv/'+x.tmId+path,apiSignal(s));
+  let mazeId=x.mazeId,series=null,imdb=x.imdb;
+  if(!mazeId&&x.tmId&&key){
+   try{series=await tm('?append_to_response=external_ids');imdb=series.external_ids?.imdb_id||imdb}catch{}
+  }
+  if(!mazeId){
+   const tvdb=series?.external_ids?.tvdb_id;
+   const field=/^tt\d+$/.test(imdb||'')?'imdb='+imdb:Number(tvdb)>0?'thetvdb='+Number(tvdb):null;
+   if(field)try{mazeId=(await maze('lookup/shows?'+field)).id}catch{}
+   if(!mazeId&&!field&&x.year){
+    try{
+     const choices=(await maze('search/shows?q='+encodeURIComponent(x.title))).map(v=>v.show)
+      .filter(y=>creditNorm(y.name)===creditNorm(x.title)&&y.premiered?.slice(0,4)===x.year);
+     if(choices.length===1)mazeId=choices[0].id;
+    }catch{}
+   }
+  }
+  if(mazeId){
+   const full=await maze('shows/'+Number(mazeId)+'?embed=episodes');
+   if(+full.id!==+mazeId||!Array.isArray(full._embedded?.episodes))throw Error('Missing episodes');
+   const t={...mazeResult(full),seasons:{},releaseDate:full.premiered||'',overview:previewPlainText(full.summary)};
+   if(x.tmId)t.tmdbId=x.tmId;
+   applyCatalogue(t,full,full._embedded.episodes,null,false);
+   return t;
+  }
+  if(!x.tmId)throw Error('Missing series');
+  const t={type:'tv',id:'tmdb-tv-'+x.tmId,source:'tmdb',externalId:x.tmId,title:series?.name||x.title,
+   poster:tmImage(series?.poster_path,'w342')||x.poster||'',year:x.year,releaseDate:series?.first_air_date||x.date||'',
+   sourceUrl:'https://www.themoviedb.org/tv/'+x.tmId,overview:series?.overview||x.overview||'',
+   genres:(series?.genres||[]).map(g=>g.name),catalogStatus:series?.status||'',seasons:{}};
+  if(key&&!series)throw Error('Missing details');
+  // TMDB-only titles still need real episode dates and IDs for tracking.
+  const queue=(series?.seasons||[]).filter(v=>v.season_number>0&&v.episode_count>0);
+  async function nextSeason(){
+   while(queue.length){
+    const n=queue.shift().season_number;
+    const result=await tm('/season/'+Number(n));
+    t.seasons[n]={number:n,episodes:result.episodes.map(e=>({id:'tmdb-ep-'+e.id,season:n,number:e.episode_number,
+     title:e.name||'Episode '+e.episode_number,runtime:e.runtime||0,airdate:e.air_date||'',releaseUnknown:!e.air_date,watched:null}))};
+   }
+  }
+  await Promise.all([nextSeason(),nextSeason()]);
+  return t;
+ }
+ async function movieForCredit(x,signal){
+  const key=movieCredential();
+  let detail;
+  if(key)try{detail=await tmdbRequestWithKey(key,'/movie/'+Number(x.tmId),signal)}catch{}
+  const t=movieResult({id:x.tmId,title:detail?.title||x.title,original_title:detail?.original_title||x.original,release_date:detail?.release_date||x.date||''});
+  return {...t,year:t.year||x.year,poster:tmImage(detail?.poster_path,'w342')||x.poster||'',runtime:detail?.runtime||0,
+   genres:(detail?.genres||[]).map(g=>g.name),overview:detail?.overview||x.overview||'',seasons:{}};
+ }
+ function updateCreditButton(p,x){
+  if(activeActor()!==p)return;
+  const row=$('tpCreditRows')?.querySelector('[data-index="'+x.index+'"]');
+  if(!row)return;
+  row.querySelector('.tp-add-credit').outerHTML=creditButton(x,x.index);
+  row.querySelector('.tp-credit-error')?.remove();
+  if(x.error){
+   const msg=document.createElement('small');msg.className='tp-credit-error';msg.setAttribute('role','alert');
+   msg.textContent=x.error;row.append(msg);
+  }
+ }
+ async function addCredit(k){
+  const p=activeActor(),x=p?.credits[k],s=state;
+  if(!x||x.busy)return;
+  if(creditStatus(x))return updateCreditButton(p,x);
+  x.busy=true;x.error='';updateCreditButton(p,x);
+  try{
+   const title=await (x.type==='tv'?showForCredit(x,s):movieForCredit(x,apiSignal(s)));
+   if(!live(s))return;
+   if(title.source==='maze')x.mazeId=+title.externalId;
+   if(creditStatus(x))return;
+   if(db.items[title.id]||db.deleted[title.id]){x.error='This title already has a library record.';return}
+   const t={...title,addedAt:now(),rating:'',notes:'',status:'watchlist'};
+   if(!await recordUpdate(t,true)){x.error='Couldn’t save. Check your connection and retry.';return}
+   if(endingDeviceSession)return;
+   if((view==='library'||view==='discover')&&query.trim()&&$('results'))refreshActiveSearchResults();
+   else if(['library','history','statistics','recommend','calendar','collections'].includes(view))render();
+   if(live(s)&&activeActor()===p)notify(t.title+' added to your watchlist.');
+  }catch{
+   if(live(s))x.error='Couldn’t load this title. Try again.';
+  }finally{
+   x.busy=false;
+   if(live(s))updateCreditButton(p,x);
   }
  }
  function watch(){
@@ -351,7 +625,9 @@ const titlePanel=(()=>{
 
  function onInput(e){
   const el=e.target;
-  if(el.id==='tpSearch'){
+  if(el.id==='tpCreditSearch'){
+   const p=activeActor();p.query=el.value;p.page=0;refreshCredits(p);
+  }else if(el.id==='tpSearch'){
    state.search=el.value;scroller().innerHTML=castGrid();scroller().scrollTop=0;
   }else if(el.closest('#tpPersonal')){
    state.draft=Object.fromEntries(['drating','dstatus','dnotes','dalias'].map(k=>[k,$(k).value]));
@@ -359,6 +635,9 @@ const titlePanel=(()=>{
  }
  function onChange(e){
   const el=e.target;
+  if(el.id==='tpCreditPage'){
+   const p=activeActor();p.page=Number(el.value);refreshCredits(p);return;
+  }
   if(el.id==='tpSeason')switchSeason(Number(el.value));
   if(el.id==='snum')$('scount').value=current().seasons?.[el.value]?.episodes.length||'';
   if(el.dataset.check){
@@ -435,6 +714,17 @@ const titlePanel=(()=>{
    case 'pin':return toggleTitlePin(id);
    case 'all-cast':return change('cast');
    case 'retry':s.failed=false;s.loading=true;paint();return load(s);
+   case 'add-credit':return addCredit(Number(b.dataset.credit));
+   case 'bio':
+    $('tpBio').hidden=!$('tpBio').hidden;
+    b.setAttribute('aria-expanded',String(!$('tpBio').hidden));return;
+   case 'retry-credits':return actorInfo(s,s.cast[s.sub.key],true);
+   case 'credit-type':case 'credits-prev':case 'credits-next':{
+    const p=activeActor();
+    if(action==='credit-type'){p.kind=b.dataset.kind;p.page=0}
+    else p.page+=action==='credits-prev'?-1:1;
+    refreshCredits(p);return;
+   }
    case 'actor':{
     const key=Number(b.dataset.person),c=s.cast[key];
     enter({type:'actor',from,label:'Actor profile',key},b.id);actorInfo(s,c);return;
@@ -508,8 +798,15 @@ const titlePanel=(()=>{
     s.backdrop=(backgrounds.find(x=>x.main)||backgrounds[0])?.resolutions?.original?.url;
     s.crew=crew.map(x=>({name:x.person?.name,role:x.type}));
     if(key&&s.d.externals?.imdb){
-     catalogUpdate(s);
-     try{tmId=(await tm('/find/'+encodeURIComponent(s.d.externals.imdb)+'?external_source=imdb_id')).tv_results?.[0]?.id}catch{}
+     s.castLink=(async()=>{
+      const result=await tmdbRequestWithKey(key,'/find/'+encodeURIComponent(s.d.externals.imdb)+'?external_source=imdb_id',apiSignal(s));
+      tmId=s.tmId=result.tv_results?.[0]?.id;
+      if(!tmId||!live(s))return;
+      const d=await tmdbRequestWithKey(key,'/tv/'+Number(tmId)+'?append_to_response=aggregate_credits',apiSignal(s));
+      s.people=d.aggregate_credits?.cast||[];
+      return d;
+     })().catch(()=>null);
+     catalogUpdate(s);await s.castLink;
     }
    }else if(t.source==='tmdb'&&key){
     tmId=ext;
@@ -526,12 +823,12 @@ const titlePanel=(()=>{
     if(t.source==='tmdb')catalogUpdate(s);
     const path='/'+kind+'/'+encodeURIComponent(tmId);
     const [v,p,extra]=await Promise.allSettled([tm(path+'/videos'),tm(path+'/watch/providers'),
-     t.source==='maze'?tm(path+(s.cast.length?'':'?append_to_response=credits')):null]);
+     t.source==='maze'?s.castLink:null]);
     if(!live(s))return;
     const d=value(extra);
     if(d){
      s.d={...d,...s.d};
-     if(!s.cast.length)s.cast=(d.credits?.cast||[]).filter(x=>x.name).map(c=>({source:'tmdb',name:c.name,role:c.character||'',id:c.id,image:tmImage(c.profile_path)}));
+     if(!s.cast.length)s.cast=s.people.filter(x=>x.name).map(c=>({source:'tmdb',name:c.name,role:c.roles?.[0]?.character||'',id:c.id,image:tmImage(c.profile_path)}));
      if(!s.backdrop)s.backdrop=tmImage(d.backdrop_path,'w1280');
     }
     s.videos=(value(v)?.results||[]).filter(x=>x.site==='YouTube'&&['Trailer','Teaser'].includes(x.type)&&x.key).slice(0,6);
