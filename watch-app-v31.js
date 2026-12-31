@@ -590,7 +590,43 @@ async function deleteNoteCategory(id){
   renderNoteList();manageNoteCategories();notify('Category deleted. Notes kept.');return true;
 }
 function saveConfig(){deviceStorage.setItem(CONFIG,JSON.stringify(config));return true}
-function validRecord(t,id){if(id===MOVIE100_ID)return movieImportRecord(t,id);if(id===ENGLISH100_ID)return englishImportRecord(t,id);if(id===CATALOGUE_REPAIR_ID)return repairRecordValid(t,id);if(id===EXTRA_IMPORT_ID)return t?.id===id&&t.type==='watchlist-import'&&t.title==='Recent 100-title watchlist import'&&t.batch==='recent100-v37'&&typeof t.updatedAt==='string';if(t?.type==='collection')return t.id===id&&/^collection-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.length>0&&t.title.length<=80&&typeof t.updatedAt==='string';if(id===TMDB_SHARED_ID)return t?.id===id&&t.type==='catalogue-config'&&t.title==='Shared movie catalogue settings'&&typeof t.credential==='string'&&t.credential.length>0&&t.credential.length<=2048&&/^(?:[a-fA-F0-9]{32}|[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.test(t.credential)&&typeof t.updatedAt==='string';if(t?.type==='note-category')return t.id===id&&/^note-category-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.trim().length>0&&t.title.length<=80&&typeof t.updatedAt==='string';if(t?.type==='note')return t.id===id&&/^note-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.length<=200&&typeof t.text==='string'&&t.text.length<=100000&&typeof t.updatedAt==='string';return t&&t.id===id&&/^[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&['tv','movie'].includes(t.type)&&t.seasons&&typeof t.seasons==='object'&&Object.values(t.seasons).every(s=>Number.isInteger(s.number)&&Array.isArray(s.episodes)&&s.episodes.every(e=>typeof e.id==='string'&&/^[a-zA-Z0-9_-]+$/.test(e.id)&&Number.isInteger(e.number)&&Number.isInteger(e.season)))}
+function validRecord(t,id){if(id===DEC31_ID)return dec31Receipt(t);if(id===MOVIE100_ID)return movieImportRecord(t,id);if(id===ENGLISH100_ID)return englishImportRecord(t,id);if(id===CATALOGUE_REPAIR_ID)return repairRecordValid(t,id);if(id===EXTRA_IMPORT_ID)return t?.id===id&&t.type==='watchlist-import'&&t.title==='Recent 100-title watchlist import'&&t.batch==='recent100-v37'&&typeof t.updatedAt==='string';if(t?.type==='collection')return t.id===id&&/^collection-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.length>0&&t.title.length<=80&&typeof t.updatedAt==='string';if(id===TMDB_SHARED_ID)return t?.id===id&&t.type==='catalogue-config'&&t.title==='Shared movie catalogue settings'&&typeof t.credential==='string'&&t.credential.length>0&&t.credential.length<=2048&&/^(?:[a-fA-F0-9]{32}|[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.test(t.credential)&&typeof t.updatedAt==='string';if(t?.type==='note-category')return t.id===id&&/^note-category-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.trim().length>0&&t.title.length<=80&&typeof t.updatedAt==='string';if(t?.type==='note')return t.id===id&&/^note-[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&t.title.length<=200&&typeof t.text==='string'&&t.text.length<=100000&&typeof t.updatedAt==='string';return t&&t.id===id&&/^[a-zA-Z0-9_-]+$/.test(id)&&typeof t.title==='string'&&['tv','movie'].includes(t.type)&&t.seasons&&typeof t.seasons==='object'&&Object.values(t.seasons).every(s=>Number.isInteger(s.number)&&Array.isArray(s.episodes)&&s.episodes.every(e=>typeof e.id==='string'&&/^[a-zA-Z0-9_-]+$/.test(e.id)&&Number.isInteger(e.number)&&Number.isInteger(e.season)))}
+// One owner-requested addition, shared by both site addresses. The receipt,
+// titles and shelf cards are created in the same conditional Firestore commit.
+const DEC31_ID='settings-watchlist-import-20261231';
+let dec31Started=false;
+function dec31Receipt(t){
+ return t?.id===DEC31_ID&&t.type==='watchlist-import'&&t.batch==='20261231'&&typeof t.updatedAt==='string'&&
+  Array.isArray(t.addedIds)&&t.addedIds.length===200&&new Set(t.addedIds).size===200&&
+  t.addedIds.filter(id=>/^maze-\d+$/.test(id)).length===100&&t.addedIds.filter(id=>/^tmdb-movie-\d+$/.test(id)).length===100;
+}
+function startDec31Batch(){
+ if(dec31Started||endingDeviceSession||window.watchAccess?.kind!=='owner'||!hasServerSnapshot)return;
+ const user=cloud.auth.currentUser;
+ if(!user?.uid||user.isAnonymous||!user.emailVerified)return;
+ dec31Started=true;
+ if(cloudRows.has(DEC31_ID)){
+  if(new URL(location.href).searchParams.get('watchlist')==='dec31'&&dec31Receipt(db.items[DEC31_ID]))
+   notify('December 31 watchlist update complete. 100 shows and 100 movies saved.');
+  return;
+ }
+ notify('Checking your watchlist for 100 new shows and 100 new movies…');
+ import('./control/watch-batch-20261231.js')
+  .then(m=>m.saveBatch(user.uid))
+  .then(()=>{
+   if(endingDeviceSession)return;
+   if(view==='library'&&!$('modal').open&&!query.trim())renderLibrary();
+   notify('Added 100 shows and 100 movies to your watchlist.');
+  })
+  .catch(()=>{
+   if(endingDeviceSession)return;
+   // A second device or a dropped response can also cause a failed write.
+   // Read the receipt before reporting the outcome. Never retry blindly.
+   scheduleSync(0);
+   notify('Checking whether your watchlist update was saved. Refresh to verify or retry.');
+  });
+}
+
 const SHARED_COLLECTION='publicWatchHistory';
 let syncRequested=true,syncTimer=null,retryDelay=2000,cloudStarting=false;
 function recordTime(x){return WatchCloud.stamp(x)}
@@ -614,6 +650,7 @@ async function syncNow(){
    hasServerSnapshot=true;syncVerified=true;syncError='';syncLast=now();retryDelay=2000;
    confirmSaveReceipt();if(changed)repaintRemote();else updateSyncDisplay();updateEnglishImportPanel();updateMovieImportPanel();
   });
+  startDec31Batch();
   if(window.watchAccess?.kind!=='full'&&hasServerSnapshot&&!legacyCheckStarted){legacyCheckStarted=true;checkLegacyCopies().catch(e=>{legacyStatus='Old browser storage could not be checked: '+String(e.message||e);updateLegacyStatus()})}
   queueCatalogue();
  }catch(e){

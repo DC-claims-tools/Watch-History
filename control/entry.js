@@ -34,7 +34,7 @@ function library(kind){
    initial=false;
   },()=>{if(kind==='full'&&!dead)end()}));
  }
- const s=document.createElement('script');s.src=new URL('watch-app-v31.js?v=title-1',base);s.onerror=()=>window.showStartupError('The library could not load. Please refresh.');document.body.append(s);document.documentElement.classList.remove('gate-loading');
+ const s=document.createElement('script');s.src=new URL('watch-app-v31.js?v=watch-20261231',base);s.onerror=()=>window.showStartupError('The library could not load. Please refresh.');document.body.append(s);document.documentElement.classList.remove('gate-loading');
 }
 function wipe(){
  dead=true;for(const off of stop)off();stop=[];clearInterval(interval);clearInterval(heartbeat);clearInterval(clock);
